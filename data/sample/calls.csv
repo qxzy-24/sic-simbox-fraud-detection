@@ -1,0 +1,9 @@
+run_id,caller_id,callee_id,timestamp,duration_seconds,cell_id
+sample-run-1,sim-a,sim-b,2026-01-01T00:00:00Z,45,tower-1
+sample-run-1,sim-a,sim-c,2026-01-01T00:12:00Z,20,tower-1
+sample-run-1,sim-b,sim-a,2026-01-01T00:19:00Z,30,tower-2
+sample-run-1,sim-c,sim-a,2026-01-01T00:34:00Z,18,tower-3
+sample-run-1,sim-d,sim-a,2026-01-01T01:10:00Z,12,tower-4
+sample-run-1,sim-a,sim-d,2026-01-01T02:05:00Z,62,tower-2
+sample-run-1,sim-b,sim-c,2026-01-01T05:30:00Z,14,tower-2
+sample-run-1,sim-d,sim-c,2026-01-01T19:00:00Z,35,tower-5

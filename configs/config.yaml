@@ -1,0 +1,33 @@
+random_seed: 42
+
+paths:
+  raw_data: data/raw/fraudzen.csv
+  sample_data: data/sample/calls.csv
+  processed_data: data/processed
+  checkpoints: models/checkpoints
+
+split:
+  train_fraction: 0.70
+  validation_fraction: 0.15
+  test_fraction: 0.15
+  group_column: run_id
+
+evaluation:
+  daily_alert_budget: 10
+  windows_hours: [1, 6, 24]
+
+# Replace each value with the exact source column name from FraudZen.
+# The pipeline uses these canonical names internally.
+source_columns:
+  run_id: run_id
+  sim_id: sim_id
+  caller_id: caller_id
+  callee_id: callee_id
+  timestamp: timestamp
+  duration_seconds: duration_seconds
+  cell_id: cell_id
+  is_fraud: is_fraud
+
+api:
+  host: 0.0.0.0
+  port: 8000

@@ -1,0 +1,5 @@
+run_id,sim_id,is_fraud
+sample-run-1,sim-a,1
+sample-run-1,sim-b,0
+sample-run-1,sim-c,0
+sample-run-1,sim-d,1

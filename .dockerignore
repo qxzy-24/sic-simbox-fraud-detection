@@ -1,0 +1,11 @@
+.git
+.venv
+venv
+__pycache__
+.pytest_cache
+.env
+data/raw
+data/processed
+models/checkpoints
+notebooks
+docs/project_materials
