@@ -1,0 +1,71 @@
+from pathlib import Path
+
+import pandas as pd
+
+from src.data.split import split_by_run
+from src.utils.replay import replay_csv
+
+
+def _make_synthetic_runs(n_runs: int = 10, rows_per_run: int = 20) -> pd.DataFrame:
+    records = []
+    for r in range(n_runs):
+        run_id = f"scenario_a/run_{r:02d}"
+        for i in range(rows_per_run):
+            records.append(
+                {
+                    "run_id": run_id,
+                    "sim_id": f"sim_{(i % 4) + 1}",
+                    "caller_id": f"sim_{(i % 4) + 1}",
+                    "callee_id": f"sim_{((i + 1) % 4) + 1}",
+                    "timestamp": pd.Timestamp("2026-01-01T00:00:00Z") + pd.Timedelta(minutes=i * 5),
+                    "duration_seconds": 30 + i,
+                    "cell_id": f"tower_{(i % 3) + 1}",
+                    "is_fraud": int(r % 3 == 0 and i % 4 == 0),
+                }
+            )
+    return pd.DataFrame(records)
+
+
+def test_no_run_id_overlap_across_splits():
+    df = _make_synthetic_runs(n_runs=10, rows_per_run=10)
+    out = split_by_run(df, config_path="configs/config.yaml")
+
+    assert "split" in out.columns
+    assert set(out["split"].dropna().unique()).issubset({"train", "validation", "test"})
+
+    train_runs = set(out.loc[out["split"] == "train", "run_id"])
+    val_runs = set(out.loc[out["split"] == "validation", "run_id"])
+    test_runs = set(out.loc[out["split"] == "test", "run_id"])
+
+    assert train_runs.isdisjoint(val_runs)
+    assert train_runs.isdisjoint(test_runs)
+    assert val_runs.isdisjoint(test_runs)
+    assert train_runs | val_runs | test_runs == set(df["run_id"].unique())
+
+
+def test_split_is_deterministic_for_same_seed():
+    df = _make_synthetic_runs(n_runs=10, rows_per_run=5)
+    split_a = split_by_run(df, config_path="configs/config.yaml")
+    split_b = split_by_run(df, config_path="configs/config.yaml")
+
+    pd.testing.assert_frame_equal(
+        split_a[["run_id", "split"]].drop_duplicates().sort_values("run_id").reset_index(drop=True),
+        split_b[["run_id", "split"]].drop_duplicates().sort_values("run_id").reset_index(drop=True),
+    )
+
+
+def test_sample_replay_order_and_labels():
+    calls_path = Path("data/sample/calls.csv")
+    labels_path = Path("data/sample/sim_labels.csv")
+    assert calls_path.exists()
+    assert labels_path.exists()
+
+    events = list(replay_csv(calls_path, labels_path=labels_path))
+    assert len(events) == 8
+
+    timestamps = [pd.Timestamp(ev["timestamp"]) for ev in events]
+    assert timestamps == sorted(timestamps)
+
+    first_event = events[0]
+    assert first_event["caller_id"] == "sim-a"
+    assert first_event["is_fraud"] == 1
