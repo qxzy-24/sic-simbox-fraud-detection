@@ -5,6 +5,7 @@ paths:
   sample_data: data/sample/calls.csv
   processed_data: data/processed
   checkpoints: models/checkpoints
+  fraudzen_root: /mnt/d/SIC/Fraudzen-dataset/Fraudzen-dataset/FraudZen_Cdrs
 
 split:
   train_fraction: 0.70
@@ -16,16 +17,15 @@ evaluation:
   daily_alert_budget: 10
   windows_hours: [1, 6, 24]
 
-# Replace each value with the exact source column name from FraudZen.
-# The pipeline uses these canonical names internally.
+# Maps canonical pipeline column names -> FraudZen source column names.
 source_columns:
   run_id: run_id
-  sim_id: sim_id
-  caller_id: caller_id
-  callee_id: callee_id
+  sim_id: src_number
+  caller_id: src_number
+  callee_id: dst_number
   timestamp: timestamp
-  duration_seconds: duration_seconds
-  cell_id: cell_id
+  duration_seconds: duration
+  cell_id: current_src_cellId
   is_fraud: is_fraud
 
 api:
