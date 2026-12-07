@@ -143,9 +143,10 @@ def extract_labels(
     }
     df = df.rename(columns=rename_map)
 
-    for col in ["run_id", "sim_id"]:
-        if col in df.columns:
-            df[col] = df[col].astype(str).str.strip()
+    if "run_id" in df.columns:
+        df["run_id"] = df["run_id"].astype(str).str.strip()
+    if "sim_id" in df.columns:
+        df["sim_id"] = _clean_phone(df["sim_id"])
 
     if "is_fraud" in df.columns:
         df["is_fraud"] = pd.to_numeric(df["is_fraud"], errors="coerce")
