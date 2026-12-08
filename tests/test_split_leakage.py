@@ -69,3 +69,32 @@ def test_sample_replay_order_and_labels():
     first_event = events[0]
     assert first_event["caller_id"] == "sim-a"
     assert first_event["is_fraud"] == 1
+
+
+
+def test_variant_runs_stay_in_same_split():
+    variant_runs = [
+        "advanced_3%_50sims",
+        "advanced_3%_50sims_3",
+        "advanced_3%_50sims_4",
+        "advanced_3%_50sims_5",
+        "normal_1%_50sims",
+        "normal_2%_50sims",
+        "simbox_1%_50sims",
+        "simbox_2%_50sims",
+        "advanced_traffic_burst",
+        "advanced_traffic_steady",
+        "advanced_traffic_peak",
+        "advanced_social_ring",
+        "advanced_social_mesh",
+        "advanced_social_hub",
+    ]
+    df = pd.DataFrame({"run_id": variant_runs, "val": range(len(variant_runs))})
+    out = split_by_run(df, config_path="configs/config.yaml")
+
+    variant_splits = out.loc[out["run_id"].isin(variant_runs[:4]), "split"].unique()
+    assert len(variant_splits) == 1
+
+    for family_prefix in ("advanced_traffic", "advanced_social"):
+        fam_splits = set(out.loc[out["run_id"].str.startswith(family_prefix), "split"].dropna())
+        assert len(fam_splits) >= 2

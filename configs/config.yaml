@@ -1,4 +1,4 @@
-random_seed: 42
+random_seed: 44
 
 paths:
   raw_data: data/raw/fraudzen.csv

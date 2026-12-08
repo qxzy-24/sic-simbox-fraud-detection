@@ -1,18 +1,146 @@
 from pathlib import Path
 import random
-from typing import Optional, Union
+import re
+from typing import Iterable, Optional, Union
 
 import pandas as pd
 
 from src.data.extract import load_config
 
+_VARIANT_SUFFIX_RE = re.compile(r"^(?P<base>.+?)_(?P<idx>\d+)$")
+
+
+def _normalize_run_id(run_id: object) -> Optional[str]:
+    if pd.isna(run_id):
+        return None
+    cleaned = str(run_id).strip()
+    return cleaned if cleaned else None
+
+
+def infer_scenario_family(run_id: str) -> str:
+    """Infer a scenario family name from a run_id string."""
+    normalized = run_id.strip().replace("\\", "/")
+    head = normalized.split("/", 1)[0] if "/" in normalized else normalized
+
+    match = _VARIANT_SUFFIX_RE.match(head)
+    base_name = match.group("base") if match else head
+
+    for known_family in ("advanced_traffic", "advanced_social"):
+        if base_name.startswith(known_family):
+            return known_family
+
+    parts = base_name.split("_")
+    if len(parts) >= 2 and parts[0] in {"advanced", "basic", "normal", "baseline", "simbox"}:
+        return f"{parts[0]}_{parts[1]}"
+    return base_name
+
+
+def _build_equivalence_groups(unique_runs: list[str]) -> dict[str, str]:
+    """Group near-identical run variants (e.g. name, name_3, name_4, name_5) together."""
+    run_set = set(unique_runs)
+    parent: dict[str, str] = {r: r for r in unique_runs}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    by_base: dict[str, list[str]] = {}
+    for r in unique_runs:
+        match = _VARIANT_SUFFIX_RE.match(r)
+        base = match.group("base") if match else r
+        by_base.setdefault(base, []).append(r)
+
+    for base, members in by_base.items():
+        has_base = base in run_set
+        has_variants = any(_VARIANT_SUFFIX_RE.match(m) for m in members)
+        if (has_base and has_variants) or len(members) > 1:
+            anchor = base if has_base else sorted(members)[0]
+            for m in members:
+                union(anchor, m)
+
+    return {r: find(r) for r in unique_runs}
+
+
+def _allocate_counts(
+    n_items: int, train_fraction: float, val_fraction: float, test_fraction: float
+) -> tuple[int, int, int]:
+    """Compute (n_train, n_val, n_test) for a stratum of size n_items."""
+    if n_items <= 0:
+        return 0, 0, 0
+    if n_items == 1:
+        return 1, 0, 0
+    if n_items == 2:
+        return 1, 1, 0
+
+    raw_train = n_items * train_fraction
+    raw_val = n_items * val_fraction
+    raw_test = n_items * test_fraction
+
+    n_train = int(raw_train)
+    n_val = int(raw_val)
+    n_test = int(raw_test)
+
+    if n_items >= 3:
+        if n_val == 0 and raw_val > 0:
+            n_val = 1
+        if n_test == 0 and raw_test > 0:
+            n_test = 1
+
+    while n_train + n_val + n_test > n_items:
+        if n_train > max(1, n_items - 2):
+            n_train -= 1
+        elif n_val > 1:
+            n_val -= 1
+        elif n_test > 1:
+            n_test -= 1
+        elif n_train > 1:
+            n_train -= 1
+        elif n_val > 0:
+            n_val -= 1
+        else:
+            n_test -= 1
+
+    remainder = n_items - (n_train + n_val + n_test)
+    if remainder > 0:
+        fracs = sorted(
+            [
+                (raw_train - int(raw_train), "train"),
+                (raw_val - int(raw_val), "validation"),
+                (raw_test - int(raw_test), "test"),
+            ],
+            key=lambda item: item[0],
+            reverse=True,
+        )
+        for i in range(remainder):
+            bucket = fracs[i % 3][1]
+            if bucket == "train":
+                n_train += 1
+            elif bucket == "validation":
+                n_val += 1
+            else:
+                n_test += 1
+
+    return n_train, n_val, n_test
+
 
 def assign_run_splits(
-    run_ids,
+    run_ids: Iterable[object],
     train_fraction: float = 0.70,
     validation_fraction: float = 0.15,
     test_fraction: float = 0.15,
     random_seed: int = 42,
+    run_to_family: Optional[dict[str, str]] = None,
+    run_weights: Optional[dict[str, int]] = None,
 ) -> dict[str, str]:
     """Assign each unique run_id to 'train', 'validation', or 'test' reproducibly."""
     total = train_fraction + validation_fraction + test_fraction
@@ -22,40 +150,108 @@ def assign_run_splits(
             f"({train_fraction}, {validation_fraction}, {test_fraction})."
         )
 
-    unique_runs = sorted({str(r).strip() for r in run_ids if pd.notna(r) and str(r).strip()})
+    unique_runs = sorted({norm for r in run_ids if (norm := _normalize_run_id(r)) is not None})
     if not unique_runs:
         raise ValueError("No valid run_id values found to split.")
 
+    group_root = _build_equivalence_groups(unique_runs)
+    groups: dict[str, list[str]] = {}
+    for r in unique_runs:
+        groups.setdefault(group_root[r], []).append(r)
+
+    group_size = {
+        root: sum(max(1, int(run_weights.get(m, 1))) for m in members)
+        if run_weights
+        else len(members)
+        for root, members in groups.items()
+    }
+    total_units = sum(group_size.values())
+
+    raw_targets = {
+        "train": total_units * train_fraction,
+        "validation": total_units * validation_fraction,
+        "test": total_units * test_fraction,
+    }
+    targets = {k: int(v) for k, v in raw_targets.items()}
+    rem = total_units - sum(targets.values())
+    for k, _ in sorted(
+        ((k, raw_targets[k] - targets[k]) for k in targets),
+        key=lambda item: item[1],
+        reverse=True,
+    )[:rem]:
+        targets[k] += 1
+
+    family_to_groups: dict[str, list[str]] = {}
+    for root, members in sorted(groups.items()):
+        fam = (
+            run_to_family.get(members[0])
+            if run_to_family and members[0] in run_to_family
+            else infer_scenario_family(members[0])
+        ) or "default"
+        family_to_groups.setdefault(fam, []).append(root)
+
     rng = random.Random(random_seed)
-    shuffled = list(unique_runs)
-    rng.shuffle(shuffled)
+    ordered_groups: list[tuple[str, str]] = []
+    for fam in sorted(family_to_groups.keys()):
+        fam_groups = sorted(family_to_groups[fam])
+        rng.shuffle(fam_groups)
+        for g in fam_groups:
+            ordered_groups.append((fam, g))
 
-    n = len(shuffled)
-    if n == 1:
-        return {shuffled[0]: "train"}
-    if n == 2:
-        return {shuffled[0]: "train", shuffled[1]: "validation"}
+    counts = {"train": 0, "validation": 0, "test": 0}
+    group_to_split: dict[str, str] = {}
 
-    n_train = max(1, int(n * train_fraction))
-    n_val = max(1, int(n * validation_fraction)) if n >= 3 else 0
-    if n_train + n_val >= n:
-        n_train = max(1, n - 2)
-        n_val = 1
+    for fam, fam_groups in sorted(family_to_groups.items()):
+        if len(fam_groups) >= 3:
+            for split_name in ("validation", "test", "train"):
+                unplaced = [g for g in fam_groups if g not in group_to_split]
+                if not unplaced:
+                    break
+                pick = min(unplaced, key=lambda g: (group_size[g], g))
+                group_to_split[pick] = split_name
+                counts[split_name] += group_size[pick]
 
-    split_map: dict[str, str] = {}
-    for run_id in shuffled[:n_train]:
-        split_map[run_id] = "train"
-    for run_id in shuffled[n_train : n_train + n_val]:
-        split_map[run_id] = "validation"
-    for run_id in shuffled[n_train + n_val :]:
-        split_map[run_id] = "test"
+    for fam, g in ordered_groups:
+        if g in group_to_split:
+            continue
+        sz = group_size[g]
+        best_split = max(
+            ("train", "validation", "test"),
+            key=lambda s: (targets[s] - counts[s], -counts[s], s == "train"),
+        )
+        group_to_split[g] = best_split
+        counts[best_split] += sz
 
-    # Ensure every split is non-empty when we have at least 3 runs
-    splits_present = set(split_map.values())
-    if n >= 3 and "test" not in splits_present:
-        split_map[shuffled[-1]] = "test"
+    run_to_split: dict[str, str] = {}
+    for root, members in groups.items():
+        assigned = group_to_split[root]
+        for member in members:
+            run_to_split[member] = assigned
 
-    return split_map
+    return run_to_split
+
+
+def cap_run_duration_hours(
+    df: pd.DataFrame,
+    max_hours: float = 24.0,
+    group_column: str = "run_id",
+    timestamp_column: str = "timestamp",
+) -> pd.DataFrame:
+    """Keep only rows within the first `max_hours` of each run's earliest timestamp."""
+    if max_hours is None or max_hours <= 0 or df.empty:
+        return df.copy()
+    if group_column not in df.columns or timestamp_column not in df.columns:
+        return df.copy()
+
+    ts = pd.to_datetime(df[timestamp_column], errors="coerce", utc=True)
+    valid_ts = ts.dropna()
+    if valid_ts.empty:
+        return df.copy()
+
+    run_starts = ts.groupby(df[group_column], dropna=False).transform("min")
+    cutoff = run_starts + pd.Timedelta(hours=float(max_hours))
+    keep_mask = ts.isna() | (ts <= cutoff)
+    return df.loc[keep_mask].copy()
 
 
 def split_by_run(
@@ -66,6 +262,8 @@ def split_by_run(
     validation_fraction: Optional[float] = None,
     test_fraction: Optional[float] = None,
     random_seed: Optional[int] = None,
+    family_column: Optional[str] = None,
+    max_run_hours: Optional[float] = None,
 ) -> pd.DataFrame:
     """Return a copy of df with a 'split' column assigned by whole simulation run."""
     cfg = load_config(config_path)
@@ -80,14 +278,33 @@ def split_by_run(
     if col not in df.columns:
         raise ValueError(f"Group column '{col}' not found in DataFrame. Columns: {list(df.columns)}")
 
+    run_to_family: Optional[dict[str, str]] = None
+    fam_col = family_column or split_cfg.get("family_column")
+    if fam_col and fam_col in df.columns:
+        run_to_family = {}
+        for r_val, f_val in zip(df[col], df[fam_col]):
+            norm_r = _normalize_run_id(r_val)
+            if norm_r and pd.notna(f_val) and str(f_val).strip():
+                run_to_family.setdefault(norm_r, str(f_val).strip())
+
     run_to_split = assign_run_splits(
         df[col],
         train_fraction=train_frac,
         validation_fraction=val_frac,
         test_fraction=test_frac,
         random_seed=seed,
+        run_to_family=run_to_family,
     )
 
     out = df.copy()
-    out["split"] = out[col].astype(str).str.strip().map(run_to_split)
+    out["split"] = out[col].map(lambda v: run_to_split.get(_normalize_run_id(v)))
+    cap_hours = max_run_hours if max_run_hours is not None else split_cfg.get("max_run_hours")
+    if cap_hours is not None:
+        ts_col = "timestamp" if "timestamp" in out.columns else cfg.get("source_columns", {}).get("timestamp", "timestamp")
+        out = cap_run_duration_hours(
+            out,
+            max_hours=float(cap_hours),
+            group_column=col,
+            timestamp_column=ts_col,
+        )
     return out
