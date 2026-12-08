@@ -140,6 +140,7 @@ def assign_run_splits(
     test_fraction: float = 0.15,
     random_seed: int = 42,
     run_to_family: Optional[dict[str, str]] = None,
+    run_weights: Optional[dict[str, int]] = None,
 ) -> dict[str, str]:
     """Assign each unique run_id to 'train', 'validation', or 'test' reproducibly."""
     total = train_fraction + validation_fraction + test_fraction
@@ -158,6 +159,28 @@ def assign_run_splits(
     for r in unique_runs:
         groups.setdefault(group_root[r], []).append(r)
 
+    group_size = {
+        root: sum(max(1, int(run_weights.get(m, 1))) for m in members)
+        if run_weights
+        else len(members)
+        for root, members in groups.items()
+    }
+    total_units = sum(group_size.values())
+
+    raw_targets = {
+        "train": total_units * train_fraction,
+        "validation": total_units * validation_fraction,
+        "test": total_units * test_fraction,
+    }
+    targets = {k: int(v) for k, v in raw_targets.items()}
+    rem = total_units - sum(targets.values())
+    for k, _ in sorted(
+        ((k, raw_targets[k] - targets[k]) for k in targets),
+        key=lambda item: item[1],
+        reverse=True,
+    )[:rem]:
+        targets[k] += 1
+
     family_to_groups: dict[str, list[str]] = {}
     for root, members in sorted(groups.items()):
         fam = (
@@ -168,35 +191,36 @@ def assign_run_splits(
         family_to_groups.setdefault(fam, []).append(root)
 
     rng = random.Random(random_seed)
-    group_to_split: dict[str, str] = {}
-
+    ordered_groups: list[tuple[str, str]] = []
     for fam in sorted(family_to_groups.keys()):
         fam_groups = sorted(family_to_groups[fam])
         rng.shuffle(fam_groups)
-        n_train, n_val, _ = _allocate_counts(
-            len(fam_groups), train_fraction, validation_fraction, test_fraction
-        )
-        for g in fam_groups[:n_train]:
-            group_to_split[g] = "train"
-        for g in fam_groups[n_train : n_train + n_val]:
-            group_to_split[g] = "validation"
-        for g in fam_groups[n_train + n_val :]:
-            group_to_split[g] = "test"
+        for g in fam_groups:
+            ordered_groups.append((fam, g))
 
-    all_roots = sorted(groups.keys())
-    if len(all_roots) >= 3:
-        present = set(group_to_split.values())
-        for missing_split in ("validation", "test", "train"):
-            if missing_split not in present:
-                counts = {
-                    s: sum(1 for v in group_to_split.values() if v == s)
-                    for s in ("train", "validation", "test")
-                }
-                donor_split = max(counts, key=lambda s: counts[s])
-                if counts[donor_split] > 1:
-                    candidate = next(g for g, s in group_to_split.items() if s == donor_split)
-                    group_to_split[candidate] = missing_split
-                    present.add(missing_split)
+    counts = {"train": 0, "validation": 0, "test": 0}
+    group_to_split: dict[str, str] = {}
+
+    for fam, fam_groups in sorted(family_to_groups.items()):
+        if len(fam_groups) >= 3:
+            for split_name in ("validation", "test", "train"):
+                unplaced = [g for g in fam_groups if g not in group_to_split]
+                if not unplaced:
+                    break
+                pick = min(unplaced, key=lambda g: (group_size[g], g))
+                group_to_split[pick] = split_name
+                counts[split_name] += group_size[pick]
+
+    for fam, g in ordered_groups:
+        if g in group_to_split:
+            continue
+        sz = group_size[g]
+        best_split = max(
+            ("train", "validation", "test"),
+            key=lambda s: (targets[s] - counts[s], -counts[s], s == "train"),
+        )
+        group_to_split[g] = best_split
+        counts[best_split] += sz
 
     run_to_split: dict[str, str] = {}
     for root, members in groups.items():

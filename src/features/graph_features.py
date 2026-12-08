@@ -14,7 +14,7 @@ def _is_valid_call_edge(
     callee: str,
     event_type: Optional[str] = None,
 ) -> bool:
-    if event_type is not None and event_type.strip().upper() == "DATA":
+    if event_type is not None and event_type.strip().upper() in {"DATA", "INTERNET", "SMS", "TEXT", "MESSAGE"}:
         return False
     c_norm = caller.strip()
     d_norm = callee.strip()
@@ -39,7 +39,7 @@ def _compute_run_graph_features(
     sim_arr = ordered["sim_id"].fillna("").astype(str).to_numpy()
 
     event_type_arr: Optional[np.ndarray] = None
-    for col_candidate in ("event_type", "record_type", "service_type", "call_type"):
+    for col_candidate in ("CDR_type", "event_type", "record_type", "service_type", "call_type"):
         if col_candidate in ordered.columns:
             event_type_arr = ordered[col_candidate].fillna("").astype(str).to_numpy()
             break
