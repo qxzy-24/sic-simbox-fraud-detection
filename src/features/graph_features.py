@@ -14,7 +14,7 @@ def _is_valid_call_edge(
     callee: str,
     event_type: Optional[str] = None,
 ) -> bool:
-    if event_type is not None and event_type.strip().upper() in {"DATA", "INTERNET", "SMS", "TEXT", "MESSAGE"}:
+    if event_type is not None and event_type.strip().upper() in {"DATA", "INTERNET", "SMS", "MO-SMS", "TEXT", "MESSAGE"}:
         return False
     c_norm = caller.strip()
     d_norm = callee.strip()
