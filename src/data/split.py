@@ -231,6 +231,29 @@ def assign_run_splits(
     return run_to_split
 
 
+def cap_run_duration_hours(
+    df: pd.DataFrame,
+    max_hours: float = 24.0,
+    group_column: str = "run_id",
+    timestamp_column: str = "timestamp",
+) -> pd.DataFrame:
+    """Keep only rows within the first `max_hours` of each run's earliest timestamp."""
+    if max_hours is None or max_hours <= 0 or df.empty:
+        return df.copy()
+    if group_column not in df.columns or timestamp_column not in df.columns:
+        return df.copy()
+
+    ts = pd.to_datetime(df[timestamp_column], errors="coerce", utc=True)
+    valid_ts = ts.dropna()
+    if valid_ts.empty:
+        return df.copy()
+
+    run_starts = ts.groupby(df[group_column], dropna=False).transform("min")
+    cutoff = run_starts + pd.Timedelta(hours=float(max_hours))
+    keep_mask = ts.isna() | (ts <= cutoff)
+    return df.loc[keep_mask].copy()
+
+
 def split_by_run(
     df: pd.DataFrame,
     config_path: Union[str, Path] = "configs/config.yaml",
@@ -240,6 +263,7 @@ def split_by_run(
     test_fraction: Optional[float] = None,
     random_seed: Optional[int] = None,
     family_column: Optional[str] = None,
+    max_run_hours: Optional[float] = None,
 ) -> pd.DataFrame:
     """Return a copy of df with a 'split' column assigned by whole simulation run."""
     cfg = load_config(config_path)
@@ -274,4 +298,13 @@ def split_by_run(
 
     out = df.copy()
     out["split"] = out[col].map(lambda v: run_to_split.get(_normalize_run_id(v)))
+    cap_hours = max_run_hours if max_run_hours is not None else split_cfg.get("max_run_hours")
+    if cap_hours is not None:
+        ts_col = "timestamp" if "timestamp" in out.columns else cfg.get("source_columns", {}).get("timestamp", "timestamp")
+        out = cap_run_duration_hours(
+            out,
+            max_hours=float(cap_hours),
+            group_column=col,
+            timestamp_column=ts_col,
+        )
     return out
