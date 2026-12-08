@@ -1,113 +1,264 @@
+from __future__ import annotations
+
+import argparse
 from pathlib import Path
 from typing import Iterable, Optional, Union
 
 import numpy as np
 import pandas as pd
 
-from src.data.extract import load_config
+from src.data.extract import extract_fraudzen_scenario, load_config
+
+CALL_TYPES = {"MOC", "I-MOC", "MTC"}
+LOCAL_PREFIX = "244005"
+KEYS = ["run_id", "sim_id"]
+OUT_KEYS = ["run_id", "sim_id", "window_hours"]
 
 
-def _compute_sim_run_features(
-    grp: pd.DataFrame,
-    windows_hours: list[int],
-) -> pd.DataFrame:
-    """Compute leak-free rolling traffic and cell-tower mobility features for one (run_id, sim_id)."""
-    g = grp.sort_values("timestamp", kind="mergesort").reset_index()
-    # Preserve original DataFrame index so features align back cleanly
-    orig_idx = g["index"]
+def _clean_id(ids: pd.Series) -> pd.Series:
+    return ids.astype(str).str.strip().str.lstrip("+")
 
-    ts = g["timestamp"]
-    dur = pd.to_numeric(g["duration_seconds"], errors="coerce").fillna(0.0)
-    callee = g["callee_id"].astype(str)
-    cell = g["cell_id"].astype(str)
-    is_night = ts.dt.hour.between(0, 5, inclusive="both").astype(float)
 
-    prev_cell = cell.shift(1)
-    cell_switch = ((prev_cell.notna()) & (cell != prev_cell)).astype(float)
-    sec_since_prev = ts.diff().dt.total_seconds().fillna(-1.0)
+def _resolve_windows(
+    config_path: Union[str, Path],
+    windows_hours: Optional[Iterable[int]],
+) -> list[int]:
+    if windows_hours is None:
+        try:
+            cfg = load_config(config_path)
+            raw_windows = cfg.get("evaluation", {}).get("windows_hours", [1, 6, 24])
+        except Exception:
+            raw_windows = [1, 6, 24]
+    else:
+        raw_windows = list(windows_hours)
 
-    out = pd.DataFrame(index=g.index)
-    out["_orig_index"] = orig_idx
-    out["sec_since_prev_event"] = sec_since_prev
-    out["cell_changed"] = cell_switch
-
-    # Use a DatetimeIndex with a monotonic tie-breaker offset only if needed for rolling window lookups
-    idx_df = pd.DataFrame(
-        {
-            "dur": dur.to_numpy(dtype=float),
-            "night": is_night.to_numpy(dtype=float),
-            "switch": cell_switch.to_numpy(dtype=float),
-        },
-        index=pd.DatetimeIndex(ts),
-    )
-
-    for w in windows_hours:
-        win = f"{w}h"
-        roll = idx_df.rolling(win, closed="both")
-
-        counts = roll["dur"].count().to_numpy(dtype=float)
-        dur_sum = roll["dur"].sum().to_numpy(dtype=float)
-        night_sum = roll["night"].sum().to_numpy(dtype=float)
-        switch_sum = roll["switch"].sum().to_numpy(dtype=float)
-
-        # Unique callees and unique cell towers within [t - win, t]
-        ts_arr = ts.to_numpy()
-        delta = np.timedelta64(w, "h")
-        callees_arr = callee.to_numpy()
-        cells_arr = cell.to_numpy()
-
-        uniq_callees = np.empty(len(g), dtype=int)
-        uniq_cells = np.empty(len(g), dtype=int)
-        left = 0
-        for i in range(len(g)):
-            cutoff = ts_arr[i] - delta
-            while left < i and ts_arr[left] < cutoff:
-                left += 1
-            uniq_callees[i] = np.unique(callees_arr[left : i + 1]).size
-            uniq_cells[i] = np.unique(cells_arr[left : i + 1]).size
-
-        out[f"call_count_{w}h"] = counts
-        out[f"total_duration_{w}h"] = dur_sum
-        out[f"mean_duration_{w}h"] = np.where(counts > 0, dur_sum / counts, 0.0)
-        out[f"unique_callees_{w}h"] = uniq_callees
-        out[f"night_call_share_{w}h"] = np.where(counts > 0, night_sum / counts, 0.0)
-        out[f"unique_cells_{w}h"] = uniq_cells
-        out[f"cell_switches_{w}h"] = switch_sum
-
-    out = out.set_index("_orig_index")
-    return out
+    windows = sorted({int(h) for h in raw_windows if int(h) > 0})
+    if not windows:
+        raise ValueError("At least one positive window hour must be provided.")
+    return windows
 
 
 def build_traffic_mobility_features(
     df: pd.DataFrame,
     config_path: Union[str, Path] = "configs/config.yaml",
     windows_hours: Optional[Iterable[int]] = None,
+    local_prefix: Optional[str] = None,
+    run_hours: Optional[int] = 24,
+    night_hours: tuple[int, int] = (0, 6),
 ) -> pd.DataFrame:
-    """Add rolling 1h/6h/24h traffic and mobility features per (run_id, sim_id)."""
-    required = ["run_id", "sim_id", "callee_id", "timestamp", "duration_seconds", "cell_id"]
+    """Return one row per (run_id, sim_id, window_hours) aligned with sim_graph_features."""
+    windows = _resolve_windows(config_path, windows_hours)
+
+    out_cols = [
+        "run_id",
+        "sim_id",
+        "window_hours",
+        "call_count",
+        "out_calls",
+        "in_calls",
+        "out_in_ratio",
+        "total_duration_sec",
+        "mean_duration_sec",
+        "unique_callees",
+        "unique_callers",
+        "night_calls",
+        "night_call_share",
+        "mean_inter_call_sec",
+        "unique_cells",
+        "cell_switches",
+    ]
+    if df.empty:
+        return pd.DataFrame(columns=out_cols)
+
+    required = ["run_id", "caller_id", "callee_id", "timestamp"]
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise ValueError(f"Missing required columns for traffic/mobility features: {missing}")
 
-    if windows_hours is None:
-        cfg = load_config(config_path)
-        windows_hours = cfg.get("evaluation", {}).get("windows_hours", [1, 6, 24])
-
-    windows = sorted({int(h) for h in windows_hours if int(h) > 0})
-    if not windows:
-        raise ValueError("At least one positive window hour must be provided.")
-
     work = df.copy()
-    work["timestamp"] = pd.to_datetime(work["timestamp"], errors="coerce", utc=True)
+    work["timestamp"] = pd.to_datetime(work["timestamp"], errors="coerce")
     work = work.dropna(subset=["timestamp"]).copy()
-
     if work.empty:
-        return work
+        return pd.DataFrame(columns=out_cols)
 
-    feature_blocks: list[pd.DataFrame] = []
-    for _, grp in work.groupby(["run_id", "sim_id"], sort=False):
-        feature_blocks.append(_compute_sim_run_features(grp, windows))
+    work["caller_id"] = _clean_id(work["caller_id"])
+    work["callee_id"] = _clean_id(work["callee_id"])
+    work["is_call"] = work["CDR_type"].isin(CALL_TYPES) if "CDR_type" in work.columns else True
 
-    feat_df = pd.concat(feature_blocks, axis=0)
-    result = work.join(feat_df)
-    return result
+    if run_hours is not None:
+        run_start = work.groupby("run_id")["timestamp"].transform("min")
+        work = work[work["timestamp"] < run_start + pd.Timedelta(hours=run_hours)]
+
+    cell_col = next(
+        (c for c in ("cell_id", "lac_cell", "bts_id", "tower_id") if c in work.columns),
+        None,
+    )
+    dur_col = next(
+        (c for c in ("duration_seconds", "duration", "call_duration") if c in work.columns),
+        None,
+    )
+
+    out_side = work.assign(sim_id=work["caller_id"], direction="out")
+    in_side = work.assign(sim_id=work["callee_id"], direction="in")
+    links = pd.concat([out_side, in_side], ignore_index=True)
+
+    if local_prefix:
+        links = links[links["sim_id"].str.startswith(local_prefix)]
+
+    if links.empty:
+        return pd.DataFrame(columns=out_cols)
+
+    # Window anchor matches sim_graph_features.py: first seen record per (run_id, sim_id)
+    links["first_activity"] = links.groupby(KEYS)["timestamp"].transform("min")
+    sims = links[KEYS].drop_duplicates().set_index(KEYS).sort_index()
+
+    calls = links[links["is_call"] & (links["sim_id"] != links["callee_id"])].copy()
+    calls["_dur"] = (
+        pd.to_numeric(calls[dur_col], errors="coerce").fillna(0.0) if dur_col else 0.0
+    )
+    calls["_cell"] = calls[cell_col].astype(str).str.strip() if cell_col else ""
+    calls["_is_night"] = (
+        (calls["timestamp"].dt.hour >= night_hours[0])
+        & (calls["timestamp"].dt.hour < night_hours[1])
+    )
+
+    tables: list[pd.DataFrame] = []
+    for hours in windows:
+        in_win = calls[
+            calls["timestamp"] < calls["first_activity"] + pd.Timedelta(hours=hours)
+        ].sort_values(KEYS + ["timestamp"], kind="mergesort")
+
+        table = sims.copy()
+        table["window_hours"] = int(hours)
+
+        if in_win.empty:
+            for col in (
+                "call_count",
+                "out_calls",
+                "in_calls",
+                "night_calls",
+                "unique_callees",
+                "unique_callers",
+                "unique_cells",
+                "cell_switches",
+            ):
+                table[col] = 0
+            for col in ("total_duration_sec", "mean_duration_sec", "night_call_share"):
+                table[col] = 0.0
+            for col in ("out_in_ratio", "mean_inter_call_sec"):
+                table[col] = np.nan
+            tables.append(table.reset_index())
+            continue
+
+        grp = in_win.groupby(KEYS, sort=True)
+        table["call_count"] = grp.size().reindex(table.index, fill_value=0).astype(int)
+        table["out_calls"] = (
+            in_win[in_win["direction"] == "out"]
+            .groupby(KEYS)
+            .size()
+            .reindex(table.index, fill_value=0)
+            .astype(int)
+        )
+        table["in_calls"] = (
+            in_win[in_win["direction"] == "in"]
+            .groupby(KEYS)
+            .size()
+            .reindex(table.index, fill_value=0)
+            .astype(int)
+        )
+        table["out_in_ratio"] = table["out_calls"] / table["in_calls"].where(table["in_calls"] > 0)
+
+        dur_sum = grp["_dur"].sum().reindex(table.index, fill_value=0.0)
+        table["total_duration_sec"] = dur_sum
+        table["mean_duration_sec"] = np.where(
+            table["call_count"] > 0,
+            dur_sum / table["call_count"].replace(0, np.nan),
+            0.0,
+        )
+
+        table["unique_callees"] = (
+            in_win[in_win["direction"] == "out"]
+            .groupby(KEYS)["callee_id"]
+            .nunique()
+            .reindex(table.index, fill_value=0)
+            .astype(int)
+        )
+        table["unique_callers"] = (
+            in_win[in_win["direction"] == "in"]
+            .groupby(KEYS)["caller_id"]
+            .nunique()
+            .reindex(table.index, fill_value=0)
+            .astype(int)
+        )
+
+        night_cnt = grp["_is_night"].sum().reindex(table.index, fill_value=0).astype(int)
+        table["night_calls"] = night_cnt
+        table["night_call_share"] = np.where(
+            table["call_count"] > 0,
+            night_cnt / table["call_count"].replace(0, np.nan),
+            0.0,
+        )
+
+        gaps = (
+            in_win.groupby(KEYS)["timestamp"]
+            .diff()
+            .dt.total_seconds()
+            .groupby([in_win["run_id"], in_win["sim_id"]])
+            .mean()
+            .reindex(table.index)
+        )
+        table["mean_inter_call_sec"] = gaps
+
+        if cell_col is not None:
+            valid_cells = in_win[in_win["_cell"] != ""]
+            table["unique_cells"] = (
+                valid_cells.groupby(KEYS)["_cell"]
+                .nunique()
+                .reindex(table.index, fill_value=0)
+                .astype(int)
+            )
+            switches = (
+                valid_cells.groupby(KEYS)["_cell"]
+                .apply(lambda s: int((s != s.shift()).sum() - 1) if len(s) > 1 else 0)
+                .reindex(table.index, fill_value=0)
+                .astype(int)
+            )
+            table["cell_switches"] = switches
+        else:
+            table["unique_cells"] = 0
+            table["cell_switches"] = 0
+
+        tables.append(table.reset_index())
+
+    return pd.concat(tables, ignore_index=True)[out_cols]
+
+
+def build_for_all_runs(
+    fraudzen_root: Path,
+    config_path: str = "configs/config.yaml",
+) -> pd.DataFrame:
+    traces = sorted(Path(fraudzen_root).rglob("Op_1_CDRTrace.txt"))
+    if not traces:
+        raise FileNotFoundError(f"No FraudZen runs found under {fraudzen_root}")
+    tables = []
+    for number, trace in enumerate(traces, start=1):
+        run_id = trace.parent.relative_to(fraudzen_root).as_posix()
+        records = extract_fraudzen_scenario(trace.parent, config_path=config_path, run_id=run_id)
+        tables.append(build_traffic_mobility_features(records, config_path=config_path, local_prefix=LOCAL_PREFIX))
+        print(f"{number}/{len(traces)} {run_id}", flush=True)
+    return pd.concat(tables, ignore_index=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build traffic and mobility features per SIM and window.")
+    parser.add_argument("--fraudzen-root", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=Path("data/processed/traffic_mobility_features.parquet"))
+    args = parser.parse_args()
+    features = build_for_all_runs(args.fraudzen_root)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    features.to_parquet(args.output, index=False)
+    print(f"Saved {len(features):,} rows to {args.output}")
+
+
+if __name__ == "__main__":
+    main()
