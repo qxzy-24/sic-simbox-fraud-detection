@@ -109,6 +109,8 @@ def get_tree_estimator(
 
 def run_tree_experiment(
     model_name: str = "xgboost",
+    window_hours: Optional[int] = None,
+    evaluate_test: bool = False,
     config_path: Union[str, Path] = "configs/config.yaml",
     processed_dir: Optional[Union[str, Path]] = None,
     checkpoint_path: Optional[Union[str, Path]] = None,
@@ -121,16 +123,27 @@ def run_tree_experiment(
     return train_and_evaluate(
         estimator=estimator,
         scale_numeric=False,
+        model_name=model_name,
+        window_hours=window_hours,
+        evaluate_test=evaluate_test,
         config_path=config_path,
         processed_dir=processed_dir,
         checkpoint_path=checkpoint_path,
-        metadata={"model_name": model_name, "random_seed": seed},
+        metadata={"model_name": model_name, "random_seed": seed, "window_hours": window_hours},
     )
+
+
+def _json_safe_metrics(metrics: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    if metrics is None:
+        return None
+    return {k: v for k, v in metrics.items() if k != "daily_details"}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train and evaluate a tree model on processed splits.")
     parser.add_argument("--model", choices=["xgboost", "catboost", "hist_gb"], default="hist_gb")
+    parser.add_argument("--window-hours", type=int, default=None)
+    parser.add_argument("--evaluate-test", action="store_true")
     parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"))
     parser.add_argument("--processed-dir", type=Path, default=None)
     parser.add_argument("--checkpoint", type=Path, default=None)
@@ -138,16 +151,19 @@ def main() -> None:
 
     result = run_tree_experiment(
         model_name=args.model,
+        window_hours=args.window_hours,
+        evaluate_test=args.evaluate_test,
         config_path=args.config,
         processed_dir=args.processed_dir,
         checkpoint_path=args.checkpoint,
     )
     summary = {
         "model": args.model,
+        "window_hours": args.window_hours,
         "feature_count": len(result["feature_cols"]),
         "checkpoint_path": result["checkpoint_path"],
-        "validation": result["validation"],
-        "test": result["test"],
+        "validation": _json_safe_metrics(result["validation"]),
+        "test": _json_safe_metrics(result["test"]),
     }
     print(json.dumps(summary, indent=2))
 
