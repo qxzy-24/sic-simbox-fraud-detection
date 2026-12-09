@@ -13,6 +13,8 @@ CALL_TYPES = {"MOC", "I-MOC", "MTC"}
 LOCAL_PREFIX = "244005"
 KEYS = ["run_id", "sim_id"]
 OUT_KEYS = ["run_id", "sim_id", "window_hours"]
+DST_CELL_COLUMN = "current_dst_cellId"      # FraudZen: the callee's cell
+MISSING_CELLS = {"", "0", "unknown", "nan", "none"}
 
 
 def _clean_id(ids: pd.Series) -> pd.Series:
@@ -98,9 +100,14 @@ def build_traffic_mobility_features(
         None,
     )
 
-    out_side = work.assign(sim_id=work["caller_id"], direction="out")
-    in_side = work.assign(sim_id=work["callee_id"], direction="in")
+    # The SIM's own tower: the caller's cell for its outgoing calls, the callee's cell for incoming ones.
+    out_cells = work[cell_col] if cell_col else pd.Series("", index=work.index)
+    in_cells = work[DST_CELL_COLUMN] if DST_CELL_COLUMN in work.columns else pd.Series("", index=work.index)
+    out_side = work.assign(sim_id=work["caller_id"], direction="out", _cell=out_cells)
+    in_side = work.assign(sim_id=work["callee_id"], direction="in", _cell=in_cells)
     links = pd.concat([out_side, in_side], ignore_index=True)
+    links["_cell"] = links["_cell"].astype(str).str.strip()
+    links.loc[links["_cell"].str.lower().isin(MISSING_CELLS), "_cell"] = ""
 
     if local_prefix:
         links = links[links["sim_id"].str.startswith(local_prefix)]
@@ -112,11 +119,11 @@ def build_traffic_mobility_features(
     links["first_activity"] = links.groupby(KEYS)["timestamp"].transform("min")
     sims = links[KEYS].drop_duplicates().set_index(KEYS).sort_index()
 
-    calls = links[links["is_call"] & (links["sim_id"] != links["callee_id"])].copy()
+    # Drop self-calls: compare the two ends of the call, not sim_id, which equals callee_id on incoming rows.
+    calls = links[links["is_call"] & (links["caller_id"] != links["callee_id"])].copy()
     calls["_dur"] = (
         pd.to_numeric(calls[dur_col], errors="coerce").fillna(0.0) if dur_col else 0.0
     )
-    calls["_cell"] = calls[cell_col].astype(str).str.strip() if cell_col else ""
     calls["_is_night"] = (
         (calls["timestamp"].dt.hour >= night_hours[0])
         & (calls["timestamp"].dt.hour < night_hours[1])
