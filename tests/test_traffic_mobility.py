@@ -31,6 +31,20 @@ def test_incoming_calls_are_counted_and_self_calls_are_not():
     assert (row["unique_callees"], row["unique_callers"]) == (1, 2)
 
 
+def test_out_in_ratio_is_the_share_of_outgoing_calls():
+    records = _records([
+        (0, "MOC", "a", "b", "1", "2"),
+        (1, "MOC", "a", "c", "1", "3"),
+        (2, "MOC", "a", "d", "1", "4"),
+        (3, "MOC", "b", "a", "2", "1"),
+        (4, "DATA", "e", "e", "5", "5"),    # e has no calls
+    ])
+    features = build_traffic_mobility_features(records, windows_hours=[24])
+    assert _row(features, "a")["out_in_ratio"] == 0.75    # 3 out, 1 in
+    assert _row(features, "c")["out_in_ratio"] == 0.0     # only received a call
+    assert pd.isna(_row(features, "e")["out_in_ratio"])
+
+
 def test_towers_are_the_sims_own_and_unknown_is_skipped():
     records = _records([
         (0, "MOC", "a", "b", "1", "2"),     # a is at tower 1

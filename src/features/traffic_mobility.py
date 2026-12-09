@@ -173,7 +173,9 @@ def build_traffic_mobility_features(
             .reindex(table.index, fill_value=0)
             .astype(int)
         )
-        table["out_in_ratio"] = table["out_calls"] / table["in_calls"].where(table["in_calls"] > 0)
+        # Share of the SIM's calls that it made: 1 = only outgoing, 0 = only incoming, empty = no calls.
+        all_calls = table["out_calls"] + table["in_calls"]
+        table["out_in_ratio"] = table["out_calls"] / all_calls.where(all_calls > 0)
 
         dur_sum = grp["_dur"].sum().reindex(table.index, fill_value=0.0)
         table["total_duration_sec"] = dur_sum
