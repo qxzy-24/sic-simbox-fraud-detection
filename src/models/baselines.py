@@ -23,12 +23,18 @@ NON_FEATURE_COLS = {
     "is_fraud",
 }
 
+# Exact copies of out_contacts and in_contacts from the graph features (see notebooks/03_feature_selection.ipynb).
+DROPPED_FEATURES = {
+    "unique_callees",
+    "unique_callers",
+}
+
 
 def get_feature_columns(df: pd.DataFrame) -> list[str]:
-    """Return numeric model feature columns excluding IDs, timestamps, split, and target."""
+    """Return numeric model feature columns excluding IDs, timestamps, split, target, and dropped features."""
     feature_cols: list[str] = []
     for col in df.columns:
-        if col in NON_FEATURE_COLS:
+        if col in NON_FEATURE_COLS or col in DROPPED_FEATURES:
             continue
         if pd.api.types.is_bool_dtype(df[col]) or pd.api.types.is_numeric_dtype(df[col]):
             feature_cols.append(col)
