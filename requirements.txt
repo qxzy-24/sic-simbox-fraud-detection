@@ -12,3 +12,4 @@ psycopg[binary]==3.3.9
 streamlit==1.68.0
 requests==2.34.2
 pytest==9.2.0
+httpx2==2.18.1
