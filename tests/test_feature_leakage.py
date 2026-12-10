@@ -30,7 +30,6 @@ IMPORTANT:
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from sklearn.linear_model import LogisticRegression
 
@@ -738,30 +737,8 @@ def test_preprocessing_learns_only_from_training_data(
 # TEST 7: ADDITIONAL METADATA LEAKAGE
 # =========================================================
 
-@pytest.mark.xfail(
-    reason=(
-        "Known risk: get_feature_columns automatically "
-        "selects numeric columns that are not explicitly "
-        "excluded. Additional label-derived metadata "
-        "may accidentally enter the model."
-    ),
-    strict=False,
-    raises=AssertionError,
-)
 def test_model_excludes_additional_label_metadata():
-    """
-    Check whether newly introduced numeric metadata
-    can accidentally become a model input.
-
-    This is currently an expected failure because
-    the existing implementation uses a blocklist
-    rather than an explicit behavioral feature list.
-
-    These additional columns are hypothetical.
-    The test does not claim that they already exist
-    in the actual FraudZen training dataset.
-    """
-
+    """New numeric metadata columns must stay out of the model inputs."""
     df = pd.DataFrame({
         "run_id": ["run_A", "run_B"],
 
