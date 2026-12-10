@@ -17,7 +17,14 @@ from src.evaluation.metrics import (
 from src.models.baselines import get_feature_columns
 from src.utils.io import ensure_dir, load_dataframe
 
-EXTRA_NON_FEATURE_COLS = {"window_hours", "observation_day"}
+EXTRA_NON_FEATURE_COLS = {
+    "window_hours",
+    "observation_day",
+    "observed_hours",
+    "is_window_complete",
+    "first_activity",
+    "run_end",
+}
 
 
 def select_feature_columns(df: pd.DataFrame) -> list[str]:
