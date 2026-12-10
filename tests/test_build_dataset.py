@@ -65,3 +65,30 @@ def test_labels_do_not_change_the_features(tmp_path):
     (run_dir / "fraudulentUsers.txt").write_text("", encoding="utf-8")
     without_label = build_run(run_dir, "fam/fam_run_a").drop(columns="is_fraud")
     pd.testing.assert_frame_equal(with_label, without_label)
+
+
+def test_window_metadata_columns_and_completeness(tmp_path):
+    run_dir = tmp_path / "FraudZen_Cdrs" / "fam" / "fam_late_sim"
+    run_dir.mkdir(parents=True)
+    lines = [
+        HEADER,
+        _line("0:0:0", "DATA", CARD, CARD, 1, 1),
+        _line("1:0:0", "MOC", CARD, ALICE, 1, 2),
+        _line("20:0:0", "MOC", BOB, ALICE, 3, 2),
+        _line("23:59:0", "MO-SMS", ALICE, CARD, 2, 1),
+    ]
+    (run_dir / "Op_1_CDRTrace.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (run_dir / "fraudulentUsers.txt").write_text(f"{CARD}\n", encoding="utf-8")
+
+    features = build_run(run_dir, "fam/fam_late_sim")
+    for col in ("first_activity", "run_end", "observed_hours", "is_window_complete"):
+        assert col in features.columns
+
+    day = features[features["window_hours"] == 24].set_index("sim_id")
+    expected_card_hours = round(23 + 59 / 60, 6)
+    assert abs(float(day.loc["24400500001", "observed_hours"]) - expected_card_hours) < 1e-4
+    assert bool(day.loc["24400500001", "is_window_complete"]) is False
+
+    expected_bob_hours = round((23 + 59 / 60) - 20.0, 6)
+    assert abs(float(day.loc["24400500003", "observed_hours"]) - expected_bob_hours) < 1e-4
+    assert bool(day.loc["24400500003", "is_window_complete"]) is False
