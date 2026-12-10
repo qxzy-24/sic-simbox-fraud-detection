@@ -3,6 +3,7 @@ from typing import Any, Optional, Union
 
 import numpy as np
 import pandas as pd
+from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, precision_score, recall_score, roc_auc_score
@@ -30,17 +31,69 @@ DROPPED_FEATURES = {
 }
 
 
+# Behavioral inputs verified in the H2 FraudZen leakage audit.
+APPROVED_FEATURE_COLUMNS = frozenset({
+    "call_count",
+    "out_calls",
+    "in_calls",
+    "out_in_ratio",
+    "total_duration_sec",
+    "mean_duration_sec",
+    "night_calls",
+    "night_call_share",
+    "mean_inter_call_sec",
+    "unique_cells",
+    "cell_switches",
+    "out_contacts",
+    "in_contacts",
+    "contacts",
+    "callback_share",
+})
+
+
 def get_feature_columns(df: pd.DataFrame) -> list[str]:
-    """Return numeric model feature columns excluding IDs, timestamps, split, target, and dropped features."""
-    feature_cols: list[str] = []
-    for col in df.columns:
-        if col in NON_FEATURE_COLS or col in DROPPED_FEATURES:
-            continue
-        if pd.api.types.is_bool_dtype(df[col]) or pd.api.types.is_numeric_dtype(df[col]):
-            feature_cols.append(col)
+    """Select approved numeric or boolean inputs in the feature table's order."""
+    feature_cols = [
+        column for column, dtype in df.dtypes.items()
+        if column in APPROVED_FEATURE_COLUMNS
+        and (pd.api.types.is_numeric_dtype(dtype) or pd.api.types.is_bool_dtype(dtype))
+    ]
     if not feature_cols:
-        raise ValueError("No numeric feature columns found in DataFrame.")
+        raise ValueError("No approved numeric or boolean model features found in DataFrame.")
     return feature_cols
+
+
+class RuleBasedClassifier(ClassifierMixin, BaseEstimator):
+    """Rank SIMs by outgoing call rate, with a bonus for low reciprocity."""
+
+    def __init__(self, window_hours: int = 24):
+        self.window_hours = window_hours
+
+    def feature_columns(self, df: pd.DataFrame) -> list[str]:
+        columns = ["out_calls", "callback_share"]
+        missing = [column for column in columns if column not in df.columns]
+        if missing:
+            raise ValueError(f"Missing required rule-based features: {missing}")
+        return columns
+
+    def fit(self, X: pd.DataFrame, y=None):
+        self.feature_columns(X)
+        if self.window_hours <= 0:
+            raise ValueError("window_hours must be positive for rule-based scoring.")
+        self.classes_ = np.array([0, 1])
+        return self
+
+    def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        calls, callbacks = self.feature_columns(X)
+        rate = X[calls].fillna(0).clip(lower=0).to_numpy(dtype=float) / self.window_hours
+        volume = rate / (1.0 + rate)
+        # An undefined callback share provides neutral evidence. Zero calls give zero risk.
+        low_reciprocity = 1.0 - X[callbacks].fillna(0.5).clip(0, 1).to_numpy(dtype=float)
+        score = volume * (0.7 + 0.3 * low_reciprocity)
+        return np.column_stack((1.0 - score, score))
+
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        return (self.predict_proba(X)[:, 1] >= 0.5).astype(int)
 
 
 def build_baseline_pipeline(random_seed: int = 42) -> Pipeline:
@@ -98,8 +151,9 @@ def evaluate_predictions(
 def run_baseline_experiment(
     config_path: Union[str, Path] = "configs/config.yaml",
     processed_dir: Optional[Union[str, Path]] = None,
-) -> dict[str, dict[str, Any]]:
-    """Train baseline on saved train split and evaluate on validation and test splits."""
+    evaluate_test: bool = False,
+) -> dict[str, Optional[dict[str, Any]]]:
+    """Train on the saved train split and evaluate on validation by default."""
     cfg = load_config(config_path)
     seed = int(cfg.get("random_seed", 42))
     top_k = int(cfg.get("evaluation", {}).get("daily_alert_budget", 10))
@@ -107,7 +161,6 @@ def run_baseline_experiment(
 
     train_df = load_dataframe(data_dir / "train_features.parquet")
     val_df = load_dataframe(data_dir / "validation_features.parquet")
-    test_df = load_dataframe(data_dir / "test_features.parquet")
 
     feature_cols = get_feature_columns(train_df)
 
@@ -117,17 +170,18 @@ def run_baseline_experiment(
     X_val = val_df[feature_cols]
     y_val = val_df["is_fraud"].astype(int).to_numpy()
 
-    X_test = test_df[feature_cols]
-    y_test = test_df["is_fraud"].astype(int).to_numpy()
-
     pipe = build_baseline_pipeline(random_seed=seed)
     pipe.fit(X_train, y_train)
 
     val_scores = pipe.predict_proba(X_val)[:, 1]
-    test_scores = pipe.predict_proba(X_test)[:, 1]
+    test_metrics = None
+    if evaluate_test:
+        test_df = load_dataframe(data_dir / "test_features.parquet")
+        test_scores = pipe.predict_proba(test_df[feature_cols])[:, 1]
+        test_metrics = evaluate_predictions(test_df["is_fraud"].to_numpy(), test_scores, top_k=top_k)
 
     return {
         "feature_count": {"count": len(feature_cols)},
         "validation": evaluate_predictions(y_val, val_scores, top_k=top_k),
-        "test": evaluate_predictions(y_test, test_scores, top_k=top_k),
+        "test": test_metrics,
     }

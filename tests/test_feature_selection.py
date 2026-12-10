@@ -4,17 +4,18 @@ from src.models.baselines import DROPPED_FEATURES, get_feature_columns
 from src.models.pipeline import select_feature_columns
 
 
-def _features():
-    return pd.DataFrame({
-        "run_id": ["r"], "sim_id": ["s"], "window_hours": [24], "is_fraud": [0], "split": ["train"],
-        "out_calls": [3], "out_contacts": [2], "in_contacts": [1], "unique_callees": [2], "unique_callers": [1],
-    })
-
-
-def test_models_leave_out_the_copied_features():
-    for columns in (get_feature_columns(_features()), select_feature_columns(_features())):
-        assert not DROPPED_FEATURES & set(columns)
-        assert {"out_calls", "out_contacts", "in_contacts"} <= set(columns)
+def test_models_select_only_the_audited_features():
+    audited = [
+        "call_count", "out_calls", "in_calls", "out_in_ratio", "total_duration_sec",
+        "mean_duration_sec", "night_calls", "night_call_share", "mean_inter_call_sec",
+        "unique_cells", "cell_switches", "out_contacts", "in_contacts", "contacts", "callback_share",
+    ]
+    df = pd.DataFrame({name: [1] for name in audited}).assign(
+        run_id=1, sim_id=1, window_hours=24, observed_hours=22, is_window_complete=False,
+        is_fraud=0, split="train", unique_callees=1, unique_callers=1,
+    )
+    assert get_feature_columns(df) == audited
+    assert select_feature_columns(df) == audited
 
 
 def test_dropped_features_are_only_the_copies():

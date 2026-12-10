@@ -17,19 +17,9 @@ from src.evaluation.metrics import (
 from src.models.baselines import get_feature_columns
 from src.utils.io import ensure_dir, load_dataframe
 
-EXTRA_NON_FEATURE_COLS = {
-    "window_hours",
-    "observation_day",
-    "observed_hours",
-    "is_window_complete",
-    "first_activity",
-    "run_end",
-}
-
-
 def select_feature_columns(df: pd.DataFrame) -> list[str]:
-    """Return numeric feature columns, excluding metadata such as window_hours."""
-    return [c for c in get_feature_columns(df) if c not in EXTRA_NON_FEATURE_COLS]
+    """Return the approved behavioral features present in the table."""
+    return get_feature_columns(df)
 
 
 def filter_by_window(
