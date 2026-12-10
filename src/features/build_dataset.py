@@ -10,14 +10,15 @@ Build all three files (about 20 minutes for the 54 runs):
 
 import argparse
 from pathlib import Path
-from typing import Union
+from typing import Optional, Union
 
 import pandas as pd
 
 from src.data.extract import extract_fraudzen_scenario, load_config, load_fraud_users
-from src.data.split import assign_run_splits
+from src.data.split import assign_run_splits, cap_run_duration_hours
 from src.features.build_features import build_features
 from src.features.sim_graph_features import LOCAL_PREFIX
+from src.features.traffic_mobility import _clean_id
 from src.utils.io import save_dataframe
 
 SPLITS = ("train", "validation", "test")
@@ -46,10 +47,77 @@ def split_runs(run_ids: list[str], config_path: Union[str, Path] = "configs/conf
     )
 
 
+def _attach_window_metadata(
+    features: pd.DataFrame,
+    records: pd.DataFrame,
+    run_hours: Optional[int] = 24,
+    local_prefix: Optional[str] = LOCAL_PREFIX,
+) -> pd.DataFrame:
+    """Attach first_activity, run_end, observed_hours, and is_window_complete without dropping rows."""
+    if features.empty:
+        return features.assign(
+            first_activity=pd.Series(dtype="datetime64[ns, UTC]"),
+            run_end=pd.Series(dtype="datetime64[ns, UTC]"),
+            observed_hours=pd.Series(dtype="float64"),
+            is_window_complete=pd.Series(dtype="bool"),
+        )
+
+    work = records.copy()
+    if "timestamp" in work.columns:
+        work["timestamp"] = pd.to_datetime(work["timestamp"], errors="coerce", utc=True)
+    if run_hours is not None and run_hours > 0 and "run_id" in work.columns and "timestamp" in work.columns:
+        work = cap_run_duration_hours(work, max_hours=float(run_hours))
+
+    role_frames: list[pd.DataFrame] = []
+    for col_name in ("caller_id", "callee_id", "sim_id"):
+        if col_name in work.columns:
+            role_frames.append(
+                pd.DataFrame(
+                    {
+                        "run_id": work["run_id"].astype(str).str.strip(),
+                        "sim_id": _clean_id(work[col_name]),
+                        "timestamp": work["timestamp"],
+                    }
+                )
+            )
+
+    if role_frames:
+        activity = pd.concat(role_frames, ignore_index=True).dropna(subset=["timestamp"])
+        if local_prefix:
+            activity = activity[activity["sim_id"].str.startswith(local_prefix)]
+        sim_anchors = (
+            activity.groupby(["run_id", "sim_id"], as_index=False)["timestamp"]
+            .min()
+            .rename(columns={"timestamp": "first_activity"})
+        )
+    else:
+        sim_anchors = pd.DataFrame(columns=["run_id", "sim_id", "first_activity"])
+
+    run_ends = (
+        work.dropna(subset=["run_id", "timestamp"])
+        .assign(run_id=lambda d: d["run_id"].astype(str).str.strip())
+        .groupby("run_id", as_index=False)["timestamp"]
+        .max()
+        .rename(columns={"timestamp": "run_end"})
+    )
+
+    out = features.merge(sim_anchors, on=["run_id", "sim_id"], how="left")
+    out = out.merge(run_ends, on="run_id", how="left")
+
+    avail_hours = ((out["run_end"] - out["first_activity"]).dt.total_seconds() / 3600.0).clip(lower=0.0)
+    win_hours_num = out["window_hours"].astype(float)
+    out["observed_hours"] = avail_hours.where(avail_hours < win_hours_num, win_hours_num)
+    out["is_window_complete"] = (out["run_end"] - out["first_activity"]) >= pd.to_timedelta(
+        win_hours_num, unit="h"
+    )
+    return out
+
+
 def build_run(run_dir: Path, run_id: str, config_path: Union[str, Path] = "configs/config.yaml") -> pd.DataFrame:
     """Return the features of one run, with is_fraud = 1 for the SIMs in its fraudulentUsers.txt."""
     records = extract_fraudzen_scenario(run_dir, config_path=config_path, run_id=run_id)
     features = build_features(records, config_path=config_path, local_prefix=LOCAL_PREFIX)
+    features = _attach_window_metadata(features, records, run_hours=24, local_prefix=LOCAL_PREFIX)
     fraud = load_fraud_users(run_dir / "fraudulentUsers.txt")
     return features.assign(is_fraud=features["sim_id"].isin(fraud).astype(int))
 
