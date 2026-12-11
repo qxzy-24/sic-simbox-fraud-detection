@@ -924,6 +924,3 @@ def test_boosted_robustness(
         actual_medians,
         expected_medians,
     )
-
-
-
