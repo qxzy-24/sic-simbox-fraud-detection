@@ -1,181 +1,166 @@
 
-# H2 - Data Leakage Audit
+# H2 - Data Leakage and Dataset Integrity Audit
 
 ## 1. Audit Information
 
 - Project: Voyager - AI Detection of SIM-Box Fraud
 - Responsible member: Hamzah Shammout
 - Role: Evaluation and Explainable AI Specialist
-- Audit date: December 10, 2026
+- Audit date: December 11, 2026
 - Dataset: FraudZen
+- Base repository commit: 48e201db
+- Dataset updates: PR #25 and PR #26
 - Status: Completed for the audited dataset version
-- Model pipeline reference: ac4324c
+
+### Verification Summary
+
+| Verification | Result |
+|---|---:|
+| Complete automated test suite | 134 passed |
+| New audit regression tests | 17 passed |
+| Dataset integrity checks | 78 passed |
+| Failed integrity checks | 0 |
+| Methodological warnings | 7 |
+| Approved behavioral features | 16 |
+| Fraudulent SIM coverage | 99.5849% |
+
+All implemented integrity checks passed. Remaining
+methodological limitations are documented separately
+and must be considered when interpreting performance.
 
 ## 2. Objective
 
-The objective of this audit is to identify potential data
-leakage in the dataset preparation, feature extraction,
-simulation splitting, preprocessing, and model evaluation
-components of the Voyager project.
+The purpose of this audit is to identify and document
+potential data leakage in:
 
-The audit consists of two stages:
+- Dataset preparation.
+- Behavioral feature extraction.
+- Simulation splitting.
+- Subscriber isolation.
+- Observation-window construction.
+- Model input selection.
+- Preprocessing and evaluation.
 
-1. Code-level leakage verification using automated tests.
-2. Dataset-level verification using the complete processed
-   FraudZen dataset.
+The audit combines automated regression tests with
+dataset-level inspection of all processed FraudZen
+simulation runs.
 
-The purpose is to ensure that model performance reflects
-the ability to identify fraudulent SIM behavior rather than
-access to ground-truth labels, future activity, or information
-from held-out simulation runs.
+No models were trained or scored during the
+dataset-level integrity audit.
 
 ## 3. Dataset Overview
 
-The complete FraudZen dataset was processed using the
-shared dataset generation pipeline.
-
 Each feature row represents a unique combination of:
 
-- Simulation run ID
-- SIM ID
-- Observation window
+- Simulation run identifier.
+- SIM identifier.
+- Observation window.
 
-The nominal observation windows are 1, 6, and 24 hours.
+The nominal observation windows are 1, 6 and 24 hours.
 
-### 3.1 Dataset Statistics
+### 3.1 Dataset Evolution
 
-| Metric | Value |
-|---|---:|
-| Total simulation runs | 54 |
-| Total feature rows | 828,915 |
-| Unique SIM-run combinations | 276,305 |
-| Ground-truth fraudulent SIM-run pairs | 5,300 |
-| Represented fraudulent SIM-run pairs | 5,278 |
-| Represented normal SIM-run pairs | 271,027 |
-| Fraudulent SIM coverage | 99.5849% |
-| Fraud prevalence | 1.91% |
-| Approved model features | 15 |
+| Metric | Original | Updated |
+|---|---:|---:|
+| Simulation runs | 54 | 54 |
+| SIM-run combinations | 276,305 | 218,930 |
+| Feature rows | 828,915 | 656,790 |
+| Represented fraud SIM-run pairs | 5,278 | 5,278 |
+| Represented normal SIM-run pairs | 271,027 | 213,652 |
+| Approved model features | 15 | 16 |
 
-### 3.2 Dataset Distribution
+The updated subscriber-filtering protocol removes
+57,375 normal SIM-run observations from the original
+overall dataset population, equivalent to 172,125
+feature rows across the three windows.
+
+All represented fraudulent SIM-run combinations
+are retained.
+
+### 3.2 Current Dataset Distribution
 
 | Metric | Train | Validation | Test |
 |---|---:|---:|---:|
 | Simulation runs | 38 | 8 | 8 |
-| Feature rows | 578,931 | 124,428 | 125,556 |
-| SIM-run combinations | 192,977 | 41,476 | 41,852 |
-| Represented fraudulent SIMs | 3,675 | 610 | 993 |
-| Represented normal SIMs | 189,302 | 40,866 | 40,859 |
-| Fraud prevalence | 1.90% | 1.47% | 2.37% |
+| Feature rows | 412,560 | 122,130 | 122,100 |
+| SIM-run combinations | 137,520 | 40,710 | 40,700 |
+| Fraud observations | 3,868 | 855 | 555 |
+| Normal observations | 133,652 | 39,855 | 40,145 |
+| Fraud prevalence | 2.8127% | 2.1002% | 1.3636% |
 
-Complete simulation runs are assigned to individual
-dataset splits rather than randomly splitting individual
-SIM-window rows.
+Counts of SIM observations refer to SIM-run pairs,
+not globally unique phone numbers.
 
-## 4. Code-Level Leakage Audit
+### 3.3 Scenario Distribution
 
-Automated leakage tests are implemented in:
+| Scenario family | Train | Validation | Test |
+|---|---:|---:|---:|
+| Advanced mobility | 8 | 1 | 1 |
+| Advanced social | 6 | 2 | 2 |
+| Advanced traffic | 6 | 2 | 2 |
+| All advanced | 10 | 2 | 2 |
+| All naive | 8 | 1 | 1 |
+| Total | 38 | 8 | 8 |
+
+The updated run assignment provides representation
+of all five scenario families in every partition.
+
+## 4. Code-Level Leakage Verification
+
+The original leakage tests are implemented in:
 
     tests/test_feature_leakage.py
 
-### 4.1 Automated Test Results
-
-| Test | Result |
+| Verification | Result |
 |---|---|
-| Features do not depend on fraud labels | PASS |
-| Future calls do not change earlier features | PASS |
-| Records at the observation cutoff are excluded | PASS |
-| Features are isolated between simulation runs | PASS |
-| Model excludes identifiers and ground truth | PASS |
-| Preprocessing learns only from training data | PASS |
-| Model excludes additional label metadata | PASS |
+| Feature independence from fraud labels | PASS |
+| Future calls excluded from earlier features | PASS |
+| Records at the observation cutoff excluded | PASS |
+| Feature isolation between simulation runs | PASS |
+| Identifiers and labels excluded from model inputs | PASS |
+| Preprocessing fitted only on training data | PASS |
+| Additional label metadata excluded | PASS |
 
-All seven leakage tests pass following the introduction
-of the explicit feature allowlist.
+Ground-truth labels are attached after behavioral
+feature construction.
 
-### 4.2 Label Leakage
+The tested preprocessing pipeline learns its
+parameters from training data rather than validation
+or test observations.
 
-Feature construction was tested by modifying the original
-fraud labels while keeping behavioral records unchanged.
+### 4.1 Additional Regression Tests
 
-The resulting feature values remained identical.
+The extended audit is tested in:
 
-The generated behavioral features do not directly depend
-on the fraud labels in the tested scenarios.
+    tests/test_leakage_audit.py
 
-Ground-truth labels are attached after feature construction
-in the shared dataset generation pipeline.
+The 17 additional tests verify:
 
-Result: PASS.
+- Correct subscriber membership flags.
+- Detection of incorrectly marked unseen subscribers.
+- Detection of incorrectly marked seen subscribers.
+- Rejection of missing subscriber metadata.
+- Rejection of string-valued subscriber flags.
+- Reporting of previously seen fraudulent subscribers.
+- Reporting of validation/test subscriber overlap.
+- Exact feature-copy matching.
+- Rejection of invalid internet-volume values.
+- Detection of decreasing cumulative internet volume.
+- Historical test exposure detection.
+- Evaluation population counts and censoring.
 
-### 4.3 Temporal Leakage
+Results:
 
-Additional future call records were introduced into
-controlled test scenarios.
+- 17 additional regression tests passed.
+- 134 complete project tests passed.
+- No automated test failures.
 
-The earlier observation-window features remained unchanged.
+These results were obtained locally using
+Python 3.12.6 on Windows.
 
-Records occurring exactly at the observation cutoff were
-also verified to be excluded from that window.
+## 5. Approved Behavioral Features
 
-Result: PASS.
-
-### 4.4 Simulation Isolation
-
-Records from another simulation run were introduced using
-the same SIM identifier.
-
-The original simulation's feature values remained unchanged.
-
-This confirms that the tested feature calculations are
-isolated by simulation run rather than SIM ID alone.
-
-Result: PASS.
-
-### 4.5 Preprocessing Leakage
-
-The shared model pipeline was tested using controlled
-training and validation datasets with substantially
-different numerical values.
-
-The imputer's learned medians and the scaler's learned
-means matched the expected training-only statistics.
-
-Validation data did not influence the fitted preprocessing
-parameters in this test.
-
-The shared pipeline also reserves test evaluation for an
-explicitly requested evaluation run.
-
-Result: PASS.
-
-### 4.6 Metadata Leakage
-
-The original automatic feature-selection implementation
-accepted unexpected numeric columns unless explicitly
-excluded.
-
-This introduced a potential leakage risk if new numeric
-metadata columns were added, such as:
-
-- y_true
-- fraud_strategy_code
-- y_score
-
-An automated expected-failure test was initially added
-to document this weakness.
-
-Following the dataset audit, an explicit allowlist of
-15 approved behavioral features was introduced in
-src/models/baselines.py through PR #14.
-
-The previously expected-failure test now passes.
-
-Result: RESOLVED.
-
-## 5. Approved Model Features
-
-The following 15 behavioral features were verified
-and approved for automatic model feature selection.
+The model feature allowlist contains 16 features.
 
 ### Call Activity
 
@@ -200,6 +185,10 @@ and approved for automatic model feature selection.
 - unique_cells
 - cell_switches
 
+### Internet Activity
+
+- data_volume
+
 ### Graph Features
 
 - out_contacts
@@ -207,378 +196,590 @@ and approved for automatic model feature selection.
 - contacts
 - callback_share
 
-Two redundant features were excluded from model inputs:
+Two redundant features remain excluded:
 
-- unique_callees: duplicates out_contacts
-- unique_callers: duplicates in_contacts
+- unique_callees
+- unique_callers
 
-Identifiers, ground-truth labels, split assignments,
-observation metadata, and evaluation scores are not
-included in the approved feature allowlist.
+Identifiers, labels, split assignments, observation
+metadata, subscriber membership flags and evaluation
+scores are excluded from automatic model feature
+selection.
 
-## 6. Dataset-Level Leakage Audit
+The audit independently verified the expected
+feature set and consistent feature ordering across
+all three dataset partitions.
 
-The complete generated dataset was inspected using:
+Result: PASS.
 
-    data/processed/train_features.parquet
-    data/processed/validation_features.parquet
-    data/processed/test_features.parquet
+## 6. Dataset-Level Structural Integrity
 
-### 6.1 Structural Verification
-
-| Audit Check | Result |
+| Check | Violations |
 |---|---:|
-| Missing simulation runs | 0 |
-| Unexpected simulation runs | 0 |
+| Missing SIM-window identifiers | 0 |
 | Duplicate SIM-window rows | 0 |
 | Incorrect split assignments | 0 |
 | Invalid fraud labels | 0 |
-| Inconsistent SIM labels across windows | 0 |
-| Missing ground-truth files | 0 |
-| Ground-truth label mismatches | 0 |
-| Forbidden selected model features | 0 |
+| Inconsistent labels across windows | 0 |
+| Invalid observation windows | 0 |
+| Incomplete feature row sets | 0 |
 | Missing observation metadata | 0 |
+| Invalid observation timestamps | 0 |
+| Incorrect completeness flags | 0 |
+| Incorrect observed-hour values | 0 |
+| Ground-truth label mismatches | 0 |
+| Missing raw simulations | 0 |
+| Unexpected simulations | 0 |
 
-All 828,915 feature rows were included in the
-structural dataset audit.
+All 656,790 processed feature rows were included
+in the dataset integrity audit.
 
-### 6.2 Split Isolation
+### 6.1 Simulation Isolation
 
-| Split Comparison | Overlapping Runs |
+| Split comparison | Overlapping runs |
 |---|---:|
-| Train vs. Validation | 0 |
-| Train vs. Test | 0 |
-| Validation vs. Test | 0 |
+| Train vs validation | 0 |
+| Train vs test | 0 |
+| Validation vs test | 0 |
 
-No direct simulation run overlap was identified.
+The official run assignments match the processed
+datasets.
 
-The generated split assignments also matched those
-produced by the shared simulation splitting function.
+No overlapping variant groups were identified under
+the repository's implemented equivalence-group
+definition.
 
-Related simulation variants inspected during the audit
-were assigned to the same dataset split.
+This result does not independently establish that
+every potentially related simulation is covered by
+that grouping definition.
 
-### 6.3 Ground-Truth Verification
+Result: PASS.
 
-Processed fraud labels were compared against the
-corresponding fraudulentUsers.txt files using the
-project's normalized SIM identifiers.
+## 7. Subscriber Leakage Investigation
 
-Results:
+### 7.1 Original Leakage Problem
 
-- Original simulation runs: 54
-- Processed simulation runs: 54
-- Missing label files: 0
-- Incorrect fraud label rows: 0
-- Ground-truth fraudulent SIM-run pairs: 5,300
-- Represented fraudulent SIM-run pairs: 5,278
-- Absent fraudulent SIM-run pairs: 22
+FraudZen repeats normal subscribers and their
+behavioral records across multiple simulations.
 
-All existing feature rows matched the ground-truth
-labels according to the project's label parser.
+Although the original dataset was separated by
+simulation run, many normal validation observations
+had identical feature values and subscriber
+identifiers in training.
 
-## 7. Missing Fraudulent SIM Investigation
+An independent comparison of the original dataset
+found:
 
-A total of 22 ground-truth fraudulent SIM-run pairs
-were absent from the processed dataset.
+- Normal end-of-day validation observations: 40,866
+- Exact same-number copies in training: 38,544
+- Exact-copy rate: 94.32%
 
-The affected simulation traces were inspected using
-the existing extraction pipeline, considering activity
-in both caller and callee roles.
+Consequently, run-level separation alone was
+insufficient to guarantee unseen-subscriber
+evaluation.
 
-### 7.1 Missing SIMs by Simulation
+### 7.2 Updated Subscriber Protocol
 
-| Simulation | Split | Missing |
+PR #25 introduces deterministic phone-number
+assignment using a seeded hash.
+
+Normal training observations whose phone numbers
+are assigned outside the training group are removed.
+
+Fraudulent training observations are retained.
+
+Validation and test retain their full represented
+populations.
+
+The seen_in_train metadata flag indicates whether
+a phone number occurs in the retained training data.
+
+Evaluation uses two populations:
+
+1. New SIMs: phone numbers absent from training.
+2. All SIMs: the complete evaluation population.
+
+The new-SIM population is the primary evaluation
+population for subscriber generalization.
+
+The all-SIM population is a secondary evaluation
+of the complete represented simulation population.
+
+### 7.3 Independent Subscriber Verification
+
+The audit independently recalculates training
+membership from retained phone numbers instead of
+trusting the stored seen_in_train flags.
+
+| Metric | Validation | Test |
+|---|---:|---:|
+| Unique phone numbers | 6,507 | 6,503 |
+| Previously seen phone numbers | 3,610 | 3,649 |
+| New phone numbers | 2,897 | 2,854 |
+| Incorrect membership flags | 0 | 0 |
+| New numbers overlapping training | 0 | 0 |
+
+All training observations are correctly marked as
+seen.
+
+The seen_in_train flag is excluded from the model
+feature allowlist.
+
+Result: PASS.
+
+### 7.4 Exact Feature-Copy Verification
+
+The corrected dataset was audited using all 16
+approved behavioral features.
+
+An exact copy requires the same phone number and
+identical behavioral feature values.
+
+| Validation population | Normal observations | Exact copies | Rate |
+|---|---:|---:|---:|
+| Original all-SIM dataset, 15 features | 40,866 | 38,544 | 94.32% |
+| Updated all-SIM dataset, 16 features | 39,855 | 27,163 | 68.15% |
+| Updated new-SIM dataset, 16 features | 12,364 | 0 | 0.00% |
+
+The corrected primary population removes the
+identified same-subscriber exact-copy overlap with
+training.
+
+The secondary all-SIM population still includes
+substantial repeated normal behavior.
+
+This comparison does not detect identical feature
+vectors associated with different phone numbers.
+It also does not independently establish the
+absence of near-duplicate behavioral observations.
+
+### 7.5 Previously Seen Fraudulent Observations
+
+| Population | Validation | Test |
+|---|---:|---:|
+| All fraud observations | 855 | 555 |
+| New fraud observations | 814 | 523 |
+| Previously seen fraud observations | 41 | 32 |
+
+Some fraudulent observations have phone numbers
+that occur in the retained training dataset.
+
+This establishes identifier overlap, not necessarily
+identical fraudulent behavior or reuse of the same
+physical SIM card.
+
+The current membership flag correctly excludes
+these observations from the primary new-SIM
+evaluation population.
+
+### 7.6 Validation/Test Subscriber Overlap
+
+The audit identified:
+
+- 4,942 unique phone numbers shared by validation
+  and test.
+- 1,517 shared phone numbers absent from training.
+
+Therefore, the corrected protocol ensures
+training-subscriber isolation for the primary
+evaluation populations, but does not establish
+complete three-way subscriber disjointness.
+
+Validation and test remain isolated by run.
+
+This limitation must be disclosed when interpreting
+generalization results.
+
+## 8. Internet Data-Volume Integrity
+
+PR #26 introduces the data_volume feature.
+
+It measures the total recorded size of a SIM's own
+DATA records within its observation window.
+
+DATA records are counted once rather than duplicated
+through incoming and outgoing representations.
+
+The number of DATA records is deliberately excluded
+because an identified simulator rule assigns exactly
+20 such records to fraudulent SIMs in two scenario
+families.
+
+### 8.1 Integrity Results
+
+| Check | Train | Validation | Test |
+|---|---|---|---|
+| Feature exists | PASS | PASS | PASS |
+| Numeric values | PASS | PASS | PASS |
+| Finite values | PASS | PASS | PASS |
+| Nonnegative values | PASS | PASS | PASS |
+| Complete feature row sets | PASS | PASS | PASS |
+| Nondecreasing cumulative volume | PASS | PASS | PASS |
+
+Nonzero internet-volume feature rows:
+
+- Training: 92,124
+- Validation: 27,575
+
+The automated feature tests additionally verify
+that internet-volume aggregation:
+
+- Uses the SIM's own DATA records.
+- Counts each DATA record once.
+- Excludes SMS records.
+- Excludes records beyond the observation window.
+
+These checks establish basic feature integrity.
+
+They do not independently establish that internet
+volume is free from simulator-specific behavioral
+shortcuts or that the feature will generalize to
+real telecommunications networks.
+
+A controlled validation ablation using otherwise
+identical training conditions would help isolate
+the contribution of this feature.
+
+## 9. Ground-Truth Verification
+
+Processed labels were compared with the official
+fraudulentUsers.txt files.
+
+| Metric | Value |
+|---|---:|
+| Raw fraudulent SIM-run pairs | 5,300 |
+| Represented fraudulent SIM-run pairs | 5,278 |
+| Absent fraudulent SIM-run pairs | 22 |
+| Missing ground-truth files | 0 |
+| Incorrect processed label rows | 0 |
+| Fraud coverage | 99.5849% |
+
+### 9.1 Missing Fraud Investigation
+
+| Simulation | Partition | Missing |
 |---|---|---:|
 | advanced_mobility/mobility_3%_150sims | Train | 2 |
 | advanced_mobility/mobility_3%_200sims | Train | 8 |
 | all_naive/all_naive_12%_200sims | Train | 1 |
-| all_naive/all_naive_3%_150sims | Test | 7 |
+| all_naive/all_naive_3%_150sims | Train | 7 |
 | all_naive/all_naive_3%_200sims | Train | 4 |
 | Total | | 22 |
 
-### 7.2 Investigation Results
-
-| Possible Reason | Count |
-|---|---:|
-| No activity in extracted trace | 22 |
-| Invalid activity timestamps | 0 |
-| Activity outside the observation cap | 0 |
-| Excluded by local operator filtering | 0 |
-| Unexpected feature extraction exclusion | 0 |
-
-All 22 absent fraudulent SIMs had no activity in
-the extracted CDR traces.
+All 22 absent fraudulent SIM-run pairs have no
+activity in the extracted traces.
 
 No unexpected feature extraction exclusions were
-identified by this investigation.
+identified.
 
-Fraudulent SIM coverage:
+All absent fraudulent observations belong to the
+current training partition.
 
-    5278 / 5300 * 100 = 99.5849%
+The absence of observable activity represents a
+dataset coverage limitation rather than evidence
+of label leakage.
 
-This represents a dataset observability limitation
-rather than evidence of data leakage.
-
-The seven absent fraudulent SIMs in the test split
-must be considered when reporting detection coverage
-relative to the full ground-truth fraud population.
-
-## 8. Observation Window Completeness
+## 10. Observation Window Completeness
 
 The dataset retains feature rows for incomplete
 observation windows.
 
-Each SIM's observation window starts at its first
-observed activity, including incoming and outgoing
-records, SMS, voice calls, and data activity.
+Each observation window begins at the SIM's first
+observed activity.
 
-Because simulations are capped at 24 hours, SIMs
-that first appear later in the simulation generally
-cannot receive a complete individual 24-hour window.
+The run end is determined from the final recorded
+event within the capped simulation.
 
-### 8.1 Complete Windows Across All Splits
+### 10.1 Overall Window Coverage
 
-| Window | Complete | Incomplete | Completion Rate |
+| Window | Complete | Incomplete | Completion rate |
 |---|---:|---:|---:|
-| 1h | 274,512 | 1,793 | 99.35% |
-| 6h | 243,453 | 32,852 | 88.11% |
-| 24h | 1 | 276,304 | 0.00036% |
+| 1h | 217,418 | 1,512 | 99.3094% |
+| 6h | 192,840 | 26,090 | 88.0829% |
+| 24h | 1 | 218,929 | 0.000457% |
 
-### 8.2 Fraudulent SIM Window Completeness
+### 10.2 Fraud Window Coverage
 
-| Window | Represented Fraud | Complete | Incomplete |
+| Window | Represented fraud | Complete | Incomplete |
 |---|---:|---:|---:|
 | 1h | 5,278 | 5,271 | 7 |
 | 6h | 5,278 | 5,179 | 99 |
 | 24h | 5,278 | 0 | 5,278 |
 
-### 8.3 Methodological Decision
+### 10.3 Evaluation Methodology
 
-The observation-window issue is addressed by
-distinguishing strict early detection from
-end-of-day classification.
+The evaluation distinguishes between:
 
-- 1h: Strict early-detection checkpoint.
-- 6h: Strict early-detection checkpoint.
-- 24h: End-of-day assessment using available behavior.
+- Strict 1-hour detection.
+- Strict 6-hour detection.
+- Nominal 24-hour end-of-day classification.
 
-Incomplete windows are excluded from strict checkpoint
-evaluation rather than counted as missed detections.
+Incomplete windows are excluded from strict
+checkpoint eligibility.
 
-The nominal 24h features must not be interpreted as
-24 complete hours of activity for every SIM.
+Cumulative early detection preserves earlier
+detections and accounts for censored observations.
 
-The current run_end metadata is based on the last
-recorded event within the capped simulation. This may
-differ from the actual simulator termination time.
+Nominal 24-hour observations use the available
+behavior through the capped simulation and must
+not be described as complete individual 24-hour
+observations.
 
-This issue concerns experimental validity rather than
-direct label leakage.
+The final recorded event may differ from the
+actual simulator termination time.
 
-## 9. Held-Out Test Protection
+## 11. Evaluation Populations
 
-The held-out test dataset was inspected for structural
-integrity, label consistency, simulation isolation,
-and observation coverage.
+### 11.1 Validation Population
 
-No model performance scores from the held-out test
-dataset were used during this audit.
+| Window | Population | Eligible SIMs | Fraud | Normal | Prevalence |
+|---|---|---:|---:|---:|---:|
+| 1h | All | 40,461 | 855 | 39,606 | 2.1131% |
+| 1h | New | 13,116 | 814 | 12,302 | 6.2062% |
+| 6h | All | 35,934 | 855 | 35,079 | 2.3794% |
+| 6h | New | 11,708 | 814 | 10,894 | 6.9525% |
+| EOD | All | 40,710 | 855 | 39,855 | 2.1002% |
+| EOD | New | 13,178 | 814 | 12,364 | 6.1770% |
 
-The shared model comparison pipeline uses training
-data for fitting and grouped tuning, and validation
-data for model comparison.
+### 11.2 Test Population
 
-Final held-out model performance remains reserved
-until model selection and threshold decisions
-are finalized.
+| Window | Population | Eligible SIMs | Fraud | Normal | Prevalence |
+|---|---|---:|---:|---:|---:|
+| 1h | All | 40,440 | 555 | 39,885 | 1.3724% |
+| 1h | New | 13,055 | 523 | 12,532 | 4.0061% |
+| 6h | All | 35,884 | 555 | 35,329 | 1.5467% |
+| 6h | New | 11,625 | 523 | 11,102 | 4.4989% |
+| EOD | All | 40,700 | 555 | 40,145 | 1.3636% |
+| EOD | New | 13,131 | 523 | 12,608 | 3.9829% |
 
-## 10. Remaining Considerations
+### 11.3 Censored Observations
 
-Although no direct label or cross-run leakage was
-identified in the performed checks, the following
-considerations remain relevant.
+| Partition | Population | 1h censored | 6h censored |
+|---|---|---:|---:|
+| Validation | All | 249 | 4,776 |
+| Validation | New | 62 | 1,470 |
+| Test | All | 260 | 4,816 |
+| Test | New | 76 | 1,506 |
 
-### 10.1 Related Runs During Cross-Validation
+No represented fraudulent validation or test
+observations are censored at either the strict
+1-hour or 6-hour checkpoints.
 
-Grouped cross-validation currently uses individual
-simulation run identifiers.
+Fraud prevalence differs between evaluation
+populations and partitions.
 
-Closely related simulation variants should also be
-kept together within internal cross-validation folds
-where applicable.
+PR-AUC and precision should therefore be interpreted
+with reference to the corresponding population
+and prevalence.
 
-This would reduce the risk of optimistic tuning
-results caused by similar simulation variants.
+## 12. Historical Test Exposure
 
-### 10.2 Scenario Distribution
+The current test-run assignments were compared
+against the original processed dataset.
 
-The advanced scenario families in validation and
-test use 12% configurations, while their 3%
-configurations are assigned to training.
+| Original partition | Current test runs |
+|---|---:|
+| Training | 5 |
+| Validation | 3 |
+| Test | 0 |
 
-This distribution difference should be considered
-when interpreting generalization and validation
-performance.
+### 12.1 Previously Assigned to Training
 
-### 10.3 Dataset Observability
+- advanced_mobility/mobility_12%_50sims
+- advanced_social/social_3%_5sims
+- advanced_traffic/traffic_3%_50sims
+- all_advanced/advanced_12%_50sims
+- all_advanced/advanced_3%_100sims
 
-The 22 ground-truth fraudulent SIMs absent from
-the extracted traces cannot be evaluated using
-the current behavioral features.
+### 12.2 Previously Assigned to Validation
 
-Detection rates among represented and eligible SIMs
-should be distinguished from detection coverage
-relative to the complete ground-truth population.
+- advanced_social/social_12%_100sims
+- advanced_traffic/traffic_12%_100sims
+- all_naive/all_naive_12%_100sims
 
-### 10.4 Future Pipeline Changes
+### 12.3 Interpretation
 
-The audit should be repeated when:
+All eight current test simulations were previously
+allocated to development partitions.
 
-- New behavioral features are introduced.
-- Dataset generation logic changes.
-- Simulation splitting logic changes.
-- Observation definitions change.
-- Model input selection changes.
-- The final model is selected.
+The corrected current dataset has no run overlap
+between training, validation and test.
 
-The audit does not independently verify every raw
-CDR line against the extraction parser, nor does it
-guarantee the absence of all possible leakage.
+However, historical exposure prevents the current
+test simulations from being described as completely
+untouched throughout the entire project.
 
-## 11. Verification Results
+This finding concerns historical partition
+allocation. It does not establish that the newly
+retrained models used the current test observations
+during fitting.
 
-The initial code-level leakage audit produced:
+Model selection and threshold decisions should be
+completed using the current training and validation
+partitions before final test performance is
+evaluated.
 
-- 6 passed
-- 1 expected failure
+A genuinely independent external dataset would
+provide stronger evidence of generalization.
 
-After the explicit feature allowlist was introduced:
+## 13. Remaining Methodological Considerations
 
-- 7 leakage tests passed
-- 0 failures
-- 0 expected failures
+### 13.1 Internal Cross-Validation
 
-The updated shared repository subsequently passed
-all 52 automated tests in GitHub Actions.
+Run-level grouping alone does not guarantee
+subscriber isolation within training folds.
 
-Following the local early-detection update and
-the addition of the local SHAP prototype tests,
-the complete local test suite produced:
+Where applicable, related simulation variants
+should remain together and fold evaluation should
+exclude subscribers present in the corresponding
+fold's fitting data.
 
-- 68 passed
-- 0 failures
-- 0 expected failures
+The H2 dataset audit does not certify every
+individual model-training implementation.
 
-The 68-test result includes local development
-changes and should not be confused with the
-52-test GitHub Actions result.
+### 13.2 Simulator-Specific Behavior
 
-### Reproducible Dataset-Level Audit
+High validation performance may partly reflect
+properties of the synthetic FraudZen environment.
 
-The consolidated audit script in
-src/evaluation/leakage_audit.py was successfully
-executed against the complete processed FraudZen
-dataset.
+Excluding explicit simulator rules reduces this
+risk but does not eliminate it.
 
-Results:
+Real-network validation remains necessary before
+making operational deployment claims.
 
-- 51 integrity checks passed.
-- 0 integrity checks failed.
-- 2 expected methodological warnings.
-- 828,915 feature rows audited.
-- 99.5849% fraudulent SIM coverage.
+### 13.3 Related Simulations
 
-The audit additionally confirmed related simulation
-variant isolation, consistent feature ordering,
-strict feature allowlist enforcement, and observation
-metadata consistency across all three dataset splits.
+The audit verifies the repository's implemented
+variant grouping.
 
-The two warnings concern incomplete nominal 24-hour
-observation windows and the 22 fraudulent SIMs absent
-from the extracted CDR traces.
+Potential relationships outside that definition,
+including different-duration versions of similarly
+named scenarios, require further investigation.
 
-No additional integrity problems were identified.
+### 13.4 Evaluation Budget
 
-## 12. Reproducibility
+Top-10 precision measures the correctness of
+the analyst's limited review slots.
 
-Generate the official processed datasets:
+It is distinct from cumulative threshold-based
+fraud detection within six hours.
+
+Both objectives should be evaluated and reported
+separately.
+
+## 14. Final Audit Results
+
+| Result | Count |
+|---|---:|
+| Original integrity checks passed | 51 |
+| Additional integrity checks passed | 27 |
+| Total integrity checks passed | 78 |
+| Failed integrity checks | 0 |
+| Methodological warnings | 7 |
+
+The seven warnings concern:
+
+1. Incomplete nominal 24-hour observation windows.
+2. Twenty-two absent ground-truth fraudulent SIMs.
+3. Previously seen fraudulent validation observations.
+4. Previously seen fraudulent test observations.
+5. Shared validation/test subscriber identifiers.
+6. Repeated normal all-SIM validation observations.
+7. Historical test-run exposure.
+
+These findings are documented limitations rather
+than failed implemented integrity checks.
+
+## 15. Reproducibility
+
+Generate the processed datasets:
 
     python -m src.features.build_dataset --fraudzen-root "PATH_TO_FRAUDZEN_CDRS"
 
-Run the automated leakage tests:
-
-    python -m pytest tests/test_feature_leakage.py -v
-
-Run the complete project test suite:
+Run the complete automated test suite:
 
     python -m pytest -v
 
-Run the reproducible dataset-level leakage audit:
+Run the original feature-leakage regression tests:
+
+    python -m pytest tests/test_feature_leakage.py -v
+
+Run the additional audit regression tests:
+
+    python -m pytest tests/test_leakage_audit.py -v
+
+Run the comprehensive dataset audit:
 
     python -m src.evaluation.leakage_audit --fraudzen-root "PATH_TO_FRAUDZEN_CDRS"
 
-The audit script performs read-only integrity checks
-and does not train models or evaluate held-out model
-performance.
+To include historical test exposure verification:
 
-Raw datasets, processed datasets, and trained
-checkpoints must remain outside the Git repository.
+    python -m src.evaluation.leakage_audit --fraudzen-root "PATH_TO_FRAUDZEN_CDRS" --legacy-dir "PATH_TO_LEGACY_PROCESSED_DATA"
 
-## 13. Conclusion
+The legacy directory must contain the original
+train, validation and test feature Parquet files.
 
-The H2 code-level and dataset-level leakage audit
-was completed for the audited FraudZen dataset.
+Without a legacy dataset, historical exposure
+verification is reported as unavailable.
 
-The checks found no evidence of direct label leakage,
-cross-run leakage, incorrect label assignments,
-or unintended metadata inclusion in the selected
-model features.
+The audit performs read-only dataset integrity
+checks. It does not fit models, generate model
+predictions, modify checkpoints or rewrite datasets.
 
-The identified automatic feature-selection weakness
-was resolved by introducing an explicit allowlist
-of 15 audited behavioral features.
+Raw data, processed datasets and trained checkpoints
+must remain outside the Git repository.
 
-The observation-window completeness issue and the
-22 unobservable fraudulent SIMs were identified
-and documented as methodological and dataset
-coverage limitations.
+## 16. Repository References
 
-H2 is considered complete for the current audited
-dataset and implementation, subject to reassessment
-if the data preparation or model pipeline changes.
+- src/evaluation/leakage_audit.py
+- tests/test_leakage_audit.py
+- tests/test_feature_leakage.py
+- tests/test_number_split.py
+- tests/test_traffic_mobility.py
+- src/data/split.py
+- src/features/build_dataset.py
+- src/features/build_features.py
+- src/features/traffic_mobility.py
+- src/models/baselines.py
+- src/models/pipeline.py
+- src/models/tree_models.py
+- src/evaluation/early_detection.py
 
-## 14. Repository References
+Relevant pull requests:
 
-- H2 leakage tests:
-  tests/test_feature_leakage.py
+- PR #14: Explicit behavioral feature allowlist.
+- PR #18: Balanced simulation-family splitting.
+- PR #25: Subscriber isolation and new-SIM evaluation.
+- PR #26: Internet data-volume feature.
 
-- Simulation splitting:
-  src/data/split.py
+## 17. Conclusion
 
-- Dataset generation:
-  src/features/build_dataset.py
+The extended H2 leakage and dataset integrity audit
+was completed on the corrected 16-feature FraudZen
+dataset.
 
-- Feature construction:
-  src/features/build_features.py
+All 134 automated project tests and all 78
+dataset-level integrity checks passed.
 
-- Approved feature allowlist:
-  src/models/baselines.py
+The original repeated-subscriber leakage problem
+was independently reproduced and verified as
+addressed for the primary new-SIM population.
 
-- Shared model pipeline:
-  src/models/pipeline.py
+The audit confirmed correct ground-truth labels,
+run-level separation, subscriber membership flags,
+feature allowlist enforcement, observation-window
+metadata and basic internet-volume integrity.
 
-- Model comparison and grouped tuning:
-  src/models/tree_models.py
+Remaining subscriber overlap, historical test
+exposure, dataset observability and synthetic-data
+limitations are explicitly documented.
 
-- Early-detection evaluation:
-  src/evaluation/early_detection.py
+These results support proceeding with controlled
+model evaluation, subject to the stated limitations.
 
-- Feature allowlist and model comparison:
-  Pull Request #14
+Passing this audit does not guarantee the absence
+of every possible source of leakage.
 
-- H2 test implementation:
-  Commit 65ada7b
-
-- Successful 52-test GitHub Actions run:
-  https://github.com/qxzy-24/sic-simbox-fraud-detection/actions/runs/48631516905
+H2 is complete for the audited implementation and
+dataset version and should be repeated following
+material pipeline changes.
