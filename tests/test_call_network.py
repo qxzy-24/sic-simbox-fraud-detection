@@ -85,3 +85,34 @@ def test_counts_match_the_features():
             row.out_contacts, row.in_contacts, row.contacts,
         ]
         assert network["callback_share"] == (None if pd.isna(row.callback_share) else pytest.approx(row.callback_share))
+
+
+def test_network_drawing_shows_every_sim_with_its_role():
+    from src.features.call_network import ROLE_STYLE, network_to_dot
+
+    records = _records([
+        (0, "MOC", "24400500001", "24400500002", 10),
+        (1, "MOC", "24400500002", "24400500001", 10),
+        (2, "MOC", "24400500001", "24400500003", 10),
+        (3, "MOC", "24400500004", "24400500001", 10),
+        (4, "MOC", "24400500002", "24400500003", 10),
+    ])
+    dot = network_to_dot(build_call_network(records, "24400500001"))
+    assert dot.startswith("digraph {") and dot.endswith("}")
+    for number, role in [("24400500001", "flagged"), ("24400500002", "both"), ("24400500003", "called"), ("24400500004", "caller")]:
+        line = next(l for l in dot.splitlines() if l.strip().startswith(f'"{number}" ['))
+        assert ROLE_STYLE[role]["fillcolor"] in line and f'label="{number[-4:]}"' in line
+    assert '"24400500001" -> "24400500003" [label="1"' in dot
+    assert '"24400500002" -> "24400500003" [color="#c9c9c9"' in dot      # between two contacts: no label
+
+
+def test_network_drawing_removes_quotes_from_ids():
+    from src.features.call_network import network_to_dot
+
+    network = {"sim_id": 'a"b', "nodes": [{"id": 'a"b', "role": "flagged"}], "edges": []}
+    assert '"ab" [label="ab"' in network_to_dot(network)
+
+
+def test_call_duration_is_optional():
+    records = _records([(0, "MOC", "a", "b", 10)]).drop(columns="duration_seconds")
+    assert build_call_network(records, "a")["edges"][0]["total_seconds"] == 0

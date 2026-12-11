@@ -1,11 +1,19 @@
 import os
+import sys
+from pathlib import Path
 
 import pandas as pd
 import requests
 import streamlit as st
 from fpdf import FPDF
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # lets "streamlit run dashboard/app.py" import src
+from src.features.call_network import build_call_network, network_to_dot  # noqa: E402
+
 API = os.getenv("API_URL", "http://localhost:8000")
+# Optional CSV of call records for the network view, used when nothing is uploaded
+# (columns run_id, caller_id, callee_id, timestamp, and optionally CDR_type and duration_seconds).
+CALLS_PATH = os.getenv("CALLS_PATH")
 KEYS = ["run_id", "sim_id", "window_hours", "observation_day"]
 
 
@@ -18,6 +26,13 @@ def call(method, path, **kwargs):
         detail = error.response.text if error.response is not None else str(error)
         st.error(f"API request failed: {detail}")
         st.stop()
+
+
+@st.cache_data
+def load_calls(source):
+    calls = pd.read_csv(source, dtype={"run_id": str, "caller_id": str, "callee_id": str})
+    calls["timestamp"] = pd.to_datetime(calls["timestamp"], utc=True, errors="coerce")
+    return calls
 
 
 def pdf_report(alert):
@@ -78,20 +93,33 @@ st.subheader("Why it was flagged")
 st.caption("Explanations are not connected yet.")
 
 st.subheader("Call network")
-if calls_file is None:
+source = calls_file if calls_file is not None else CALLS_PATH
+if source is None:
     st.caption("Upload call records in the sidebar to see this SIM's contacts.")
 else:
-    calls_file.seek(0)
-    calls = pd.read_csv(calls_file, dtype=str)
-    sim = alert["sim_id"].lstrip("+")
-    for column in ["caller_id", "callee_id"]:
-        calls[column] = calls[column].str.strip().str.lstrip("+")
-    mine = calls[(calls["run_id"] == alert["run_id"])
-                 & ((calls["caller_id"] == sim) | (calls["callee_id"] == sim))]
-    links = mine.groupby(["caller_id", "callee_id"]).size().nlargest(30)
-    if links.empty:
-        st.caption("No calls found for this SIM in the uploaded file.")
+    calls = load_calls(source)
+    run_calls = calls[calls["run_id"] == str(alert["run_id"])]
+    if run_calls.empty:
+        st.caption(f"No call records for run {alert['run_id']} in the call records file.")
     else:
-        quote = lambda s: '"' + str(s).replace('\\', '').replace('"', '') + '"'
-        edges = [f"{quote(a)} -> {quote(b)} [label={n}];" for (a, b), n in links.items()]
-        st.graphviz_chart("digraph { rankdir=LR; " + " ".join(edges) + " }")
+        try:
+            network = build_call_network(run_calls, alert["sim_id"], window_hours=int(alert["window_hours"]))
+        except (KeyError, ValueError) as error:
+            st.caption(f"No call network for this SIM: {error}")
+        else:
+            share = network["callback_share"]
+            shown = "" if network["contacts_shown"] == network["contacts"] else (
+                f" Showing the {network['contacts_shown']} contacts with the most calls."
+            )
+            st.caption(
+                f"First {network['window_hours']} h after the SIM's first activity, voice calls only: "
+                f"called {network['out_contacts']} numbers, called by {network['in_contacts']}, "
+                f"callback share {'none' if share is None else f'{share:.0%}'}.{shown}"
+            )
+            st.graphviz_chart(network_to_dot(network))
+            st.caption(
+                "Orange: this SIM. Grey: the SIM called them. White box: they called the SIM. "
+                "Green: both called each other. Numbers on arrows are calls. Thin grey arrows are calls between contacts."
+            )
+            with st.expander("Network data (JSON)"):
+                st.json(network)
