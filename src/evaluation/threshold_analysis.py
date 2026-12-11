@@ -143,7 +143,29 @@ def verify_validation_predictions(
     predictions,
     validation,
 ):
-    """Match a candidate export against local validation metadata."""
+    """Verify a validation export for threshold optimization."""
+
+    return verify_partition_predictions(
+        predictions,
+        validation,
+        expected_split="validation",
+    )
+
+
+def verify_partition_predictions(
+    predictions,
+    validation,
+    *,
+    expected_split,
+):
+    """Match predictions against the expected reference partition.
+
+    The reference frame may be validation or test.
+    Threshold optimization always uses the validation wrapper.
+    """
+
+    if expected_split not in ("validation", "test"):
+        raise ValueError("Unsupported evaluation split.")
 
     predictions = normalize_columns(predictions)
     validation = normalize_columns(validation)
@@ -158,8 +180,24 @@ def verify_validation_predictions(
         KEYS + METADATA,
     )
 
-    require_validation_split(predictions)
-    require_validation_split(validation)
+    if expected_split == "validation":
+
+        require_validation_split(predictions)
+        require_validation_split(validation)
+
+    else:
+
+        for frame in (predictions, validation):
+
+            if (
+                "split" not in frame.columns
+                or not frame["split"].eq(
+                    expected_split
+                ).fillna(False).all()
+            ):
+                raise ValueError(
+                    "Final evaluation requires explicit test metadata."
+                )
 
     validation = validation.loc[
         validation["window_hours"].isin([1, 6])
@@ -306,7 +344,7 @@ def verify_validation_predictions(
             "Inconsistent subscriber membership flags."
         )
 
-    predictions["split"] = "validation"
+    predictions["split"] = expected_split
 
     # Reuse the original evaluator to independently
     # validate timestamps, censoring and label consistency.
