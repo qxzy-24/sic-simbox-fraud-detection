@@ -48,6 +48,7 @@ APPROVED_FEATURE_COLUMNS = frozenset({
     "in_contacts",
     "contacts",
     "callback_share",
+    "data_volume",
 })
 
 

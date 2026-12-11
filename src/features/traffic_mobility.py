@@ -68,6 +68,7 @@ def build_traffic_mobility_features(
         "mean_inter_call_sec",
         "unique_cells",
         "cell_switches",
+        "data_volume",
     ]
     if df.empty:
         return pd.DataFrame(columns=out_cols)
@@ -129,6 +130,13 @@ def build_traffic_mobility_features(
         & (calls["timestamp"].dt.hour < night_hours[1])
     )
 
+    # Internet use: the total size of the SIM's DATA records. A DATA record names the SIM on both
+    # sides, so only its outgoing row is counted. The number of DATA records is left out on purpose:
+    # every SIM-box card in two FraudZen families has exactly 20, a simulator rule, not behaviour.
+    is_data = links["CDR_type"].eq("DATA") if "CDR_type" in links.columns else pd.Series(False, index=links.index)
+    data = links[is_data & (links["direction"] == "out")].copy()
+    data["_size"] = pd.to_numeric(data["size"], errors="coerce").fillna(0.0) if "size" in data.columns else 0.0
+
     tables: list[pd.DataFrame] = []
     for hours in windows:
         in_win = calls[
@@ -137,6 +145,10 @@ def build_traffic_mobility_features(
 
         table = sims.copy()
         table["window_hours"] = int(hours)
+        data_in_win = data[data["timestamp"] < data["first_activity"] + pd.Timedelta(hours=hours)]
+        table["data_volume"] = (
+            data_in_win.groupby(KEYS)["_size"].sum().reindex(table.index, fill_value=0.0).astype(float)
+        )
 
         if in_win.empty:
             for col in (

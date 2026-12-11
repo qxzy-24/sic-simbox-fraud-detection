@@ -70,6 +70,7 @@ FEATURE_LABELS = {
     "in_contacts": "distinct incoming contacts",
     "contacts": "distinct contacts",
     "callback_share": "callback share",
+    "data_volume": "internet data volume",
 
     # Compatibility with the fictional SHAP demo.
     "call_count_24h": "recorded call count",
