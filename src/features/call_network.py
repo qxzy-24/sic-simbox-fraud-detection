@@ -47,7 +47,10 @@ def build_call_network(
     if records["run_id"].nunique() != 1:
         raise ValueError("records must hold exactly one run")
 
-    work = records[["caller_id", "callee_id", "timestamp", "duration_seconds"]].copy()
+    work = records[["caller_id", "callee_id", "timestamp"]].copy()
+    work["duration_seconds"] = (
+        pd.to_numeric(records["duration_seconds"], errors="coerce").fillna(0) if "duration_seconds" in records.columns else 0
+    )
     work["caller_id"] = _clean_id(work["caller_id"])
     work["callee_id"] = _clean_id(work["callee_id"])
     work["is_call"] = records["CDR_type"].isin(CALL_TYPES) if "CDR_type" in records.columns else True
@@ -94,6 +97,47 @@ def build_call_network(
         "nodes": [{"id": n, "role": role(n), "is_local": n.startswith(LOCAL_PREFIX)} for n in [sim] + shown],
         "edges": [{"source": a, "target": b, **info} for a, b, info in sorted(small.edges(data=True), key=lambda e: e[:2])],
     }
+
+
+# Same colours as the report figures (notebooks/02_call_network_figures.ipynb).
+ROLE_STYLE = {
+    "flagged": {"fillcolor": "#f47230", "shape": "circle", "label": "This SIM"},
+    "called": {"fillcolor": "#c9c9c9", "shape": "circle", "label": "The SIM called them"},
+    "caller": {"fillcolor": "#ffffff", "shape": "box", "label": "They called the SIM"},
+    "both": {"fillcolor": "#00b894", "shape": "circle", "label": "Both called each other"},
+}
+
+
+def _dot_text(value) -> str:
+    return '"' + str(value).replace("\\", "").replace('"', "") + '"'
+
+
+def network_to_dot(network: dict, digits: int = 4) -> str:
+    """Return a Graphviz DOT drawing of build_call_network's result, for st.graphviz_chart.
+
+    Each number is shown by its last digits (the full number is in the tooltip). Arrows say how
+    many calls went that way. Calls between two contacts are drawn thin and grey.
+    """
+    sim = network["sim_id"]
+    lines = [
+        "digraph {",
+        "  layout=neato; overlap=false; splines=true;",
+        '  node [style=filled, color="#666666", fontname="Helvetica", fontsize=10, width=0.6, fixedsize=true];',
+        '  edge [color="#666666", fontname="Helvetica", fontsize=9, arrowsize=0.7];',
+    ]
+    for node in network["nodes"]:
+        style = ROLE_STYLE[node["role"]]
+        size = ', width=0.9, fontcolor="white"' if node["role"] == "flagged" else ""
+        lines.append(
+            f'  {_dot_text(node["id"])} [label={_dot_text(node["id"][-digits:])}, tooltip={_dot_text(node["id"])}, '
+            f'shape={style["shape"]}, fillcolor="{style["fillcolor"]}"{size}];'
+        )
+    for edge in network["edges"]:
+        with_sim = sim in (edge["source"], edge["target"])
+        look = f'label="{edge["calls"]}", penwidth={min(1 + edge["calls"] / 3, 4):.1f}' if with_sim else 'color="#c9c9c9", penwidth=0.6'
+        lines.append(f'  {_dot_text(edge["source"])} -> {_dot_text(edge["target"])} [{look}];')
+    lines.append("}")
+    return "\n".join(lines)
 
 
 def main() -> None:
