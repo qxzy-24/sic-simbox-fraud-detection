@@ -443,7 +443,7 @@ def audit_features(datasets, results):
         missing = APPROVED_FEATURES - actual
 
         results.check(
-            f"{split}: exactly 15 approved features",
+            f"{split}: exactly {len(APPROVED_FEATURES)} approved features",
             actual == APPROVED_FEATURES,
             f"Selected: {len(columns)}; "
             f"unexpected: {sorted(unexpected)}; "
@@ -1007,10 +1007,534 @@ def investigate_missing_fraud(
 # 10. RUN COMPLETE DATASET AUDIT
 # =========================================================
 
+
+
+# =========================================================
+# ADDITIONAL SUBSCRIBER AND FEATURE INTEGRITY CHECKS
+# =========================================================
+
+def audit_subscribers(datasets, results):
+    """Independently verify subscriber membership."""
+
+    print("\n========== SUBSCRIBER ISOLATION ==========")
+
+    initial_failures = results.failed
+
+    required = {
+        "run_id",
+        "sim_id",
+        "window_hours",
+        "split",
+        "is_fraud",
+        "seen_in_train",
+    }
+
+    numbers = {}
+
+    for split in SPLITS:
+
+        frame = datasets[split]
+
+        missing = required - set(frame.columns)
+
+        results.check(
+            f"{split}: subscriber metadata exists",
+            not missing,
+            f"Missing columns: {sorted(missing)}",
+        )
+
+        if missing:
+            return False
+
+        normalized = frame["sim_id"].astype(str).str.strip()
+
+        valid = (
+            frame["sim_id"].notna().all()
+            and normalized.ne("").all()
+            and frame["seen_in_train"].notna().all()
+            and pd.api.types.is_bool_dtype(
+                frame["seen_in_train"]
+            )
+            and frame["split"].eq(split).all()
+            and frame["is_fraud"].isin([0, 1]).all()
+        )
+
+        results.check(
+            f"{split}: valid subscriber metadata",
+            valid,
+        )
+
+        if not valid:
+            return False
+
+        numbers[split] = normalized
+
+        features = select_feature_columns(frame)
+
+        results.check(
+            f"{split}: seen_in_train excluded from model inputs",
+            "seen_in_train" not in features,
+        )
+
+    train_numbers = set(numbers["train"])
+
+    results.check(
+        "All training subscribers marked as seen",
+        datasets["train"]["seen_in_train"].all(),
+    )
+
+    for split in ("validation", "test"):
+
+        frame = datasets[split]
+
+        actual_seen = numbers[split].isin(train_numbers)
+
+        mismatch = int(
+            actual_seen.ne(frame["seen_in_train"]).sum()
+        )
+
+        results.check(
+            f"{split}: correct seen_in_train flags",
+            mismatch == 0,
+            f"Incorrect flags: {mismatch}",
+        )
+
+        new_numbers = set(
+            numbers[split][~frame["seen_in_train"]]
+        )
+
+        overlap = new_numbers & train_numbers
+
+        results.check(
+            f"{split}: new subscribers absent from train",
+            not overlap,
+            f"Overlapping phone numbers: {len(overlap)}",
+        )
+
+        print(f"\n--- {split.upper()} ---")
+
+        print(
+            "Unique phone numbers:",
+            numbers[split].nunique(),
+        )
+
+        print(
+            "Previously seen phone numbers:",
+            numbers[split][actual_seen].nunique(),
+        )
+
+        print(
+            "New phone numbers:",
+            len(new_numbers),
+        )
+
+        seen_fraud = int(
+            (
+                frame["window_hours"].eq(24)
+                & frame["is_fraud"].eq(1)
+                & actual_seen
+            ).sum()
+        )
+
+        print(
+            "Previously seen fraudulent observations:",
+            seen_fraud,
+        )
+
+        if seen_fraud:
+
+            results.warn(
+                f"{split}: {seen_fraud} fraudulent "
+                "end-of-day observations have phone "
+                "numbers present in training."
+            )
+
+    shared = (
+        set(numbers["validation"])
+        & set(numbers["test"])
+    )
+
+    shared_new = shared - train_numbers
+
+    print(
+        "\nValidation/test shared phone numbers:",
+        len(shared),
+    )
+
+    print(
+        "Shared validation/test numbers unseen in train:",
+        len(shared_new),
+    )
+
+    if shared:
+
+        results.warn(
+            "Validation and test share subscriber "
+            "identities. They are isolated by run, "
+            "but not completely by phone number."
+        )
+
+    return results.failed == initial_failures
+
+
+def audit_data_volume(datasets, results):
+    """Check numerical and temporal integrity of data_volume."""
+
+    print("\n========== INTERNET DATA VOLUME ==========")
+
+    for split, frame in datasets.items():
+
+        exists = "data_volume" in frame.columns
+
+        results.check(
+            f"{split}: data_volume exists",
+            exists,
+        )
+
+        if not exists:
+            continue
+
+        numeric = (
+            pd.api.types.is_numeric_dtype(
+                frame["data_volume"]
+            )
+            and not pd.api.types.is_bool_dtype(
+                frame["data_volume"]
+            )
+        )
+
+        values = pd.to_numeric(
+            frame["data_volume"],
+            errors="coerce",
+        ).to_numpy(dtype=float)
+
+        valid = (
+            np.isfinite(values)
+            & (values >= 0)
+        )
+
+        results.check(
+            f"{split}: numeric, finite, nonnegative data volume",
+            numeric and valid.all(),
+            f"Invalid values: {int((~valid).sum())}",
+        )
+
+        if not numeric or not valid.all():
+            continue
+
+        duplicates = frame.duplicated(
+            KEY_COLUMNS
+        ).any()
+
+        if duplicates:
+
+            results.check(
+                f"{split}: unique data-volume observations",
+                False,
+            )
+
+            continue
+
+        wide = frame.pivot(
+            index=SIM_COLUMNS,
+            columns="window_hours",
+            values="data_volume",
+        )
+
+        complete = (
+            set(wide.columns) == set(WINDOWS)
+            and wide[list(WINDOWS)].notna().all().all()
+        )
+
+        results.check(
+            f"{split}: complete data-volume row sets",
+            complete,
+        )
+
+        if not complete:
+            continue
+
+        decreasing = (
+            (wide[6] < wide[1] - 1e-8)
+            | (wide[24] < wide[6] - 1e-8)
+        )
+
+        results.check(
+            f"{split}: cumulative data volume does not decrease",
+            not decreasing.any(),
+            f"Violations: {int(decreasing.sum())}",
+        )
+
+        # Avoid inspecting test feature distributions
+        # for model development decisions.
+
+        if split != "test":
+
+            print(
+                f"{split}: nonzero data-volume rows:",
+                int((values > 0).sum()),
+            )
+
+            if not (values > 0).any():
+
+                results.warn(
+                    f"{split}: data_volume is zero "
+                    "for every observation."
+                )
+
+
+def count_exact_copies(train, evaluation, features):
+    """Count matching normal EOD observations.
+
+    A match requires the same phone number and identical
+    values for every supplied behavioral feature.
+
+    This is not a test for identical behavior between
+    different phone numbers.
+    """
+
+    columns = ["sim_id"] + list(features)
+
+    def normal_eod(frame):
+
+        selected = frame.loc[
+            frame["window_hours"].eq(24)
+            & frame["is_fraud"].eq(0),
+            columns,
+        ].copy()
+
+        selected["sim_id"] = (
+            selected["sim_id"].astype(str).str.strip()
+        )
+
+        return selected
+
+    reference = normal_eod(train).drop_duplicates()
+
+    observations = normal_eod(evaluation)
+
+    matched = observations.merge(
+        reference,
+        on=columns,
+        how="left",
+        indicator=True,
+        validate="many_to_one",
+    )
+
+    copies = int(
+        matched["_merge"].eq("both").sum()
+    )
+
+    return copies, len(observations)
+
+
+def audit_exact_copies(datasets, results):
+    """Audit repeated normal validation observations."""
+
+    print("\n========== EXACT FEATURE COPIES ==========")
+
+    train = datasets["train"]
+    validation = datasets["validation"]
+
+    features = select_feature_columns(train)
+
+    if set(features) != APPROVED_FEATURES:
+        return
+
+    if not set(features).issubset(validation.columns):
+        return
+
+    flags = validation["seen_in_train"]
+
+    populations = {
+        "all_sims": validation,
+        "new_sims": validation.loc[~flags],
+    }
+
+    for population, frame in populations.items():
+
+        copies, total = count_exact_copies(
+            train,
+            frame,
+            features,
+        )
+
+        rate = copies / total if total else np.nan
+
+        print(
+            f"{population}: {copies}/{total} "
+            f"exact copies ({rate:.2%})"
+        )
+
+        if population == "new_sims":
+
+            results.check(
+                "No same-number exact copies among "
+                "new normal validation observations",
+                total > 0 and copies == 0,
+            )
+
+        elif copies:
+
+            results.warn(
+                "All-SIM validation includes repeated "
+                "normal subscriber observations."
+            )
+
+
+def build_population_summary(datasets):
+    """Summarize both evaluation cohorts.
+
+    Strict 1h and 6h require complete observation windows.
+    Nominal 24h retains all end-of-day observations.
+
+    No models are trained or scored.
+    """
+
+    rows = []
+
+    for split in ("validation", "test"):
+
+        frame = datasets[split]
+
+        for hours in WINDOWS:
+
+            represented = frame.loc[
+                frame["window_hours"].eq(hours)
+            ]
+
+            populations = {
+                "all_sims": represented,
+                "new_sims": represented.loc[
+                    ~represented["seen_in_train"]
+                ],
+            }
+
+            for population, part in populations.items():
+
+                eligible = part
+
+                if hours in (1, 6):
+
+                    eligible = part.loc[
+                        part["is_window_complete"].eq(True)
+                    ]
+
+                total = len(eligible)
+
+                fraud = int(
+                    eligible["is_fraud"].sum()
+                )
+
+                represented_fraud = int(
+                    part["is_fraud"].sum()
+                )
+
+                rows.append({
+                    "split": split,
+                    "window_hours": hours,
+                    "population": population,
+                    "represented_sims": len(part),
+                    "eligible_sims": total,
+                    "eligible_fraud": fraud,
+                    "eligible_normal": total - fraud,
+                    "censored_sims": len(part) - total,
+                    "censored_fraud": (
+                        represented_fraud - fraud
+                    ),
+                    "fraud_prevalence": (
+                        fraud / total if total else np.nan
+                    ),
+                })
+
+    return pd.DataFrame(rows)
+
+
+def audit_historical_exposure(
+    current_test_runs,
+    legacy_runs,
+    results,
+):
+    """Report test runs previously assigned to development."""
+
+    print("\n========== HISTORICAL TEST EXPOSURE ==========")
+
+    current_test_runs = set(current_test_runs)
+
+    for split in SPLITS:
+
+        overlap = sorted(
+            current_test_runs & set(legacy_runs[split])
+        )
+
+        print(f"Previously {split}: {len(overlap)}")
+
+        for run in overlap:
+            print(f"  - {run}")
+
+    exposed = current_test_runs & (
+        set(legacy_runs["train"])
+        | set(legacy_runs["validation"])
+    )
+
+    if exposed:
+
+        results.warn(
+            f"{len(exposed)} current test runs were "
+            "previously allocated to development. "
+            "Disclose this when reporting final results."
+        )
+
+    else:
+
+        results.check(
+            "No historical test-run exposure",
+            True,
+        )
+
+    return exposed
+
+
+def audit_legacy_dataset(
+    datasets,
+    legacy_dir,
+    results,
+):
+    """Compare legacy and current run assignments."""
+
+    if legacy_dir is None:
+
+        results.warn(
+            "Historical test exposure was not checked "
+            "because no legacy dataset was supplied."
+        )
+
+        return
+
+    legacy_dir = Path(legacy_dir)
+
+    legacy_runs = {
+        split: set(
+            pd.read_parquet(
+                legacy_dir / f"{split}_features.parquet",
+                columns=["run_id"],
+            )["run_id"]
+        )
+        for split in SPLITS
+    }
+
+    audit_historical_exposure(
+        datasets["test"]["run_id"],
+        legacy_runs,
+        results,
+    )
+
+
 def run_audit(
     fraudzen_root,
     processed_dir="data/processed",
     config_path="configs/config.yaml",
+    legacy_dir=None,
 ):
 
     results = AuditResults()
@@ -1044,6 +1568,33 @@ def run_audit(
     investigate_missing_fraud(
         missing_by_run,
         config_path,
+        results,
+    )
+
+    subscriber_valid = audit_subscribers(
+        datasets, results
+    )
+
+    audit_data_volume(datasets, results)
+
+    if subscriber_valid and results.failed == 0:
+
+        audit_exact_copies(datasets, results)
+
+        print(
+            "\n========== EVALUATION POPULATIONS =========="
+        )
+
+        print(
+            build_population_summary(datasets).to_string(
+                index=False,
+                float_format=lambda x: f"{x:.6f}",
+            )
+        )
+
+    audit_legacy_dataset(
+        datasets,
+        legacy_dir,
         results,
     )
 
@@ -1084,12 +1635,20 @@ def main():
         default=Path("configs/config.yaml"),
     )
 
+    parser.add_argument(
+        "--legacy-dir",
+        type=Path,
+        default=None,
+        help="Previous processed dataset for exposure checks.",
+    )
+
     args = parser.parse_args()
 
     results = run_audit(
         fraudzen_root=args.fraudzen_root,
         processed_dir=args.processed_dir,
         config_path=args.config,
+        legacy_dir=args.legacy_dir,
     )
 
     # Nonzero exit code if any integrity check fails.
