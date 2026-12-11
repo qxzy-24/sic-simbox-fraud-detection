@@ -8,7 +8,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, precision_score, recall_score, roc_auc_score
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
 from src.data.extract import load_config
 from src.utils.io import load_dataframe
@@ -96,22 +96,33 @@ class RuleBasedClassifier(ClassifierMixin, BaseEstimator):
         return (self.predict_proba(X)[:, 1] >= 0.5).astype(int)
 
 
-def build_baseline_pipeline(random_seed: int = 42) -> Pipeline:
-    """Create a leak-free baseline classification pipeline."""
-    return Pipeline(
-        steps=[
-            ("imputer", SimpleImputer(strategy="median")),
-            ("scaler", StandardScaler()),
-            (
-                "model",
-                LogisticRegression(
-                    max_iter=1000,
-                    class_weight="balanced",
-                    random_state=random_seed,
-                ),
+def log1p_nonnegative(X):
+    """log(1 + x), with negative values treated as 0. Shrinks large counts and durations."""
+    return np.log1p(np.clip(X, 0, None))
+
+
+def build_baseline_pipeline(random_seed: int = 42, log_transform: bool = True) -> Pipeline:
+    """Create a leak-free baseline classification pipeline.
+
+    log_transform applies log(1 + x) before scaling. All features are counts, durations or
+    shares, so none is negative. It raised validation PR-AUC at 24 h from 0.40 to 0.53
+    (see notebooks/04_eda_pca.ipynb). It learns nothing from the data, so it cannot leak.
+    """
+    steps = [("imputer", SimpleImputer(strategy="median"))]
+    if log_transform:
+        steps.append(("log", FunctionTransformer(log1p_nonnegative, feature_names_out="one-to-one")))
+    steps += [
+        ("scaler", StandardScaler()),
+        (
+            "model",
+            LogisticRegression(
+                max_iter=1000,
+                class_weight="balanced",
+                random_state=random_seed,
             ),
-        ]
-    )
+        ),
+    ]
+    return Pipeline(steps=steps)
 
 
 def evaluate_predictions(
