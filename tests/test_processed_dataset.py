@@ -55,7 +55,7 @@ def test_processed_dataset_columns_and_truncation():
         "run_id",
         "sim_id",
         "window_hours",
-        "fraud_label",
+        "is_fraud",
         "split",
         "first_activity",
         "run_end",
