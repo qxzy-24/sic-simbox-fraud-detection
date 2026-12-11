@@ -110,6 +110,7 @@ APPROVED_FEATURES = {
     "in_contacts",
     "contacts",
     "callback_share",
+    "data_volume",
 }
 
 

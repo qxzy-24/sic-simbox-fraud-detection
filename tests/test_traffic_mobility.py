@@ -64,3 +64,23 @@ def test_contact_counts_match_the_graph_features():
     assert len(both) == len(graph)
     assert (both["unique_callees"] == both["out_contacts"]).all()
     assert (both["unique_callers"] == both["in_contacts"]).all()
+
+
+def test_data_volume_is_the_sims_own_internet_use_in_its_window():
+    records = _records([
+        (0, "DATA", "a", "a", "1", "1"),
+        (0.5, "DATA", "a", "a", "1", "1"),
+        (0.7, "DATA", "b", "b", "2", "2"),
+        (0.8, "MO-SMS", "a", "b", "1", "2"),
+        (2, "DATA", "a", "a", "1", "1"),      # after a's 1-hour window
+    ]).assign(size=[100, 50, 7, 999, 25])
+    features = build_traffic_mobility_features(records, windows_hours=[1, 24])
+    assert _row(features, "a", 1)["data_volume"] == 150       # counted once, SMS left out
+    assert _row(features, "a", 24)["data_volume"] == 175
+    assert _row(features, "b", 24)["data_volume"] == 7
+    assert "data_records" not in features.columns             # the record count is a simulator rule
+
+
+def test_data_volume_is_zero_without_size_information():
+    features = build_traffic_mobility_features(_records([(0, "MOC", "a", "b", "1", "2")]), windows_hours=[24])
+    assert (features["data_volume"] == 0).all()

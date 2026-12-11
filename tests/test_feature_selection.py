@@ -9,6 +9,7 @@ def test_models_select_only_the_audited_features():
         "call_count", "out_calls", "in_calls", "out_in_ratio", "total_duration_sec",
         "mean_duration_sec", "night_calls", "night_call_share", "mean_inter_call_sec",
         "unique_cells", "cell_switches", "out_contacts", "in_contacts", "contacts", "callback_share",
+        "data_volume",
     ]
     df = pd.DataFrame({name: [1] for name in audited}).assign(
         run_id=1, sim_id=1, window_hours=24, observed_hours=22, is_window_complete=False,
