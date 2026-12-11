@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 import random
 import re
 from typing import Iterable, Optional, Union
@@ -316,3 +317,55 @@ def split_by_run(
             timestamp_column=ts_col,
         )
     return out
+
+
+def assign_number_splits(
+    numbers: Iterable[object],
+    train_fraction: float = 0.70,
+    validation_fraction: float = 0.15,
+    test_fraction: float = 0.15,
+    random_seed: int = 42,
+) -> dict[str, str]:
+    """Give each phone number one split, decided by a seeded hash of the number.
+
+    The same number gets the same split in every run and on every computer.
+    """
+    total = train_fraction + validation_fraction + test_fraction
+    if abs(total - 1.0) > 1e-6:
+        raise ValueError(f"Split fractions must sum to 1.0, got {total}.")
+    out = {}
+    for number in {str(n).strip() for n in numbers if pd.notna(n)}:
+        digest = hashlib.sha256(f"{random_seed}:{number}".encode("utf-8")).hexdigest()
+        position = int(digest[:12], 16) / 16**12            # a fixed value in [0, 1)
+        if position < train_fraction:
+            out[number] = "train"
+        elif position < train_fraction + validation_fraction:
+            out[number] = "validation"
+        else:
+            out[number] = "test"
+    return out
+
+
+def keep_normal_numbers_apart(
+    features: pd.DataFrame,
+    number_split: dict[str, str],
+    split_column: str = "split",
+    target_column: str = "is_fraud",
+) -> pd.DataFrame:
+    """Keep validation and test normal SIMs out of training, and mark which SIMs the model has seen.
+
+    FraudZen repeats the same normal subscribers, with the same calls, in almost every run.
+    A run-level split therefore still puts the same normal SIMs in train, validation and test.
+
+    - Train keeps a normal SIM's rows only if its number belongs to train.
+    - Validation and test keep all rows. seen_in_train is True when the same number is in train,
+      so results can be reported for new SIMs only (seen_in_train is False) and for all SIMs.
+    - SIM-box cards are kept everywhere: they are new in every run.
+    """
+    numbers = features["sim_id"].astype(str).str.strip()
+    is_normal = features[target_column] == 0
+    belongs_elsewhere = numbers.map(number_split).ne("train")
+    out = features[~((features[split_column] == "train") & is_normal & belongs_elsewhere)].copy()
+    train_numbers = set(numbers[out.index][out[split_column] == "train"])
+    out["seen_in_train"] = numbers[out.index].isin(train_numbers)
+    return out.reset_index(drop=True)

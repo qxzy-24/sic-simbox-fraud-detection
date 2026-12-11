@@ -40,7 +40,7 @@ with st.sidebar:
     if upload and st.button("Score SIMs"):
         table = pd.read_csv(upload, dtype={"run_id": str, "sim_id": str})
         skip = set(KEYS) | {"fraud_label", "is_fraud", "split", "first_activity",
-                            "run_end", "observed_hours", "is_window_complete"}
+                            "run_end", "observed_hours", "is_window_complete", "seen_in_train"}
         features = [c for c in table.columns if c not in skip]
         rows = []
         for record in table.astype(object).where(table.notna(), None).to_dict("records"):
