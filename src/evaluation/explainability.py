@@ -18,7 +18,13 @@ SUPPORTED MODELS
 2. Histogram Gradient Boosting
    - SHAP TreeExplainer
 
-Both explanation methods use log-odds contributions.
+3. XGBoost
+   - SHAP TreeExplainer
+
+4. CatBoost
+   - Native tree-path-dependent Tree SHAP
+
+All explanation methods use log-odds contributions.
 
 IMPORTANT
 ---------
@@ -106,7 +112,14 @@ def _validate_pipeline(
             f"Expected {expected_model_type.__name__}."
         )
 
-    check_is_fitted(model)
+    if callable(getattr(model, "is_fitted", None)):
+
+        if not model.is_fitted():
+            raise ValueError("The model must be fitted.")
+
+    else:
+
+        check_is_fitted(model)
 
     if not np.array_equal(
         model.classes_,
@@ -314,6 +327,7 @@ def _verify_and_build_explanation(
     pipeline,
     X_explain,
     feature_names,
+    raw_predictions=None,
 ):
     """
     Verify that SHAP contributions reconstruct
@@ -396,12 +410,24 @@ def _verify_and_build_explanation(
         + values.sum(axis=1)
     )
 
-    actual_log_odds = np.asarray(
-        pipeline.decision_function(
+    if raw_predictions is None:
+
+        raw_predictions = pipeline.decision_function(
             X_explain
-        ),
+        )
+
+    actual_log_odds = np.asarray(
+        raw_predictions,
         dtype=float,
     ).reshape(-1)
+
+    if (
+        actual_log_odds.shape != (len(X_explain),)
+        or not np.isfinite(actual_log_odds).all()
+    ):
+        raise ValueError(
+            "Invalid raw model prediction dimensions or values."
+        )
 
     # Check raw model predictions.
 
@@ -613,6 +639,153 @@ def explain_hist_gradient_boosting(
 # 8. AUTOMATIC MODEL DISPATCH
 # =========================================================
 
+
+
+# =========================================================
+# XGBOOST SHAP
+# =========================================================
+
+def explain_xgboost(
+    pipeline,
+    X_train,
+    X_explain,
+):
+    """Explain a fitted binary XGBoost pipeline."""
+
+    from xgboost import XGBClassifier
+
+    model, feature_names = _validate_pipeline(
+        pipeline,
+        XGBClassifier,
+    )
+
+    (
+        X_explain,
+        background_transformed,
+        explain_transformed,
+    ) = _prepare_shap_inputs(
+        pipeline,
+        X_train,
+        X_explain,
+        feature_names,
+    )
+
+    explainer = shap.TreeExplainer(
+        model,
+        data=background_transformed,
+        feature_perturbation="interventional",
+        model_output="raw",
+    )
+
+    raw_explanation = explainer(
+        explain_transformed
+    )
+
+    # XGBoost returns raw log-odds with output_margin.
+
+    raw_predictions = model.predict(
+        explain_transformed,
+        output_margin=True,
+    )
+
+    return _verify_and_build_explanation(
+        raw_explanation,
+        pipeline,
+        X_explain,
+        feature_names,
+        raw_predictions=raw_predictions,
+    )
+
+
+# =========================================================
+# CATBOOST SHAP
+# =========================================================
+
+def explain_catboost(
+    pipeline,
+    X_train,
+    X_explain,
+):
+    """Explain a fitted binary numeric CatBoost pipeline."""
+
+    from catboost import CatBoostClassifier, Pool
+
+    model, feature_names = _validate_pipeline(
+        pipeline,
+        CatBoostClassifier,
+    )
+
+    if model.get_cat_feature_indices():
+        raise ValueError(
+            "This explanation implementation expects "
+            "numerical model features."
+        )
+
+    (
+        X_explain,
+        background_transformed,
+        explain_transformed,
+    ) = _prepare_shap_inputs(
+        pipeline,
+        X_train,
+        X_explain,
+        feature_names,
+    )
+
+    # Native tree-path-dependent Tree SHAP uses
+    # the fitted model's training-derived statistics.
+    # No evaluation labels or reference pool are needed.
+
+    explain_pool = Pool(
+        explain_transformed
+    )
+
+    shap_matrix = np.asarray(
+        model.get_feature_importance(
+            data=explain_pool,
+            type="ShapValues",
+            thread_count=2,
+        ),
+        dtype=float,
+    )
+
+    expected_shape = (
+        len(X_explain),
+        len(feature_names) + 1,
+    )
+
+    if shap_matrix.shape != expected_shape:
+
+        raise ValueError(
+            f"Unexpected CatBoost SHAP shape: "
+            f"{shap_matrix.shape}; "
+            f"expected {expected_shape}."
+        )
+
+    # CatBoost returns contributions followed
+    # by the expected value in its final column.
+
+    raw_explanation = shap.Explanation(
+        values=shap_matrix[:, :-1],
+        base_values=shap_matrix[:, -1],
+        data=explain_transformed,
+        feature_names=feature_names,
+    )
+
+    raw_predictions = model.predict(
+        explain_pool,
+        prediction_type="RawFormulaVal",
+    )
+
+    return _verify_and_build_explanation(
+        raw_explanation,
+        pipeline,
+        X_explain,
+        feature_names,
+        raw_predictions=raw_predictions,
+    )
+
+
 def explain_model(
     pipeline,
     X_train,
@@ -664,6 +837,24 @@ def explain_model(
             X_explain,
         )
 
+    model_module = type(model).__module__
+
+    if model_module.startswith("xgboost."):
+
+        return explain_xgboost(
+            pipeline,
+            X_train,
+            X_explain,
+        )
+
+    if model_module.startswith("catboost."):
+
+        return explain_catboost(
+            pipeline,
+            X_train,
+            X_explain,
+        )
+
     raise TypeError(
         f"Unsupported model for SHAP: "
         f"{type(model).__name__}."
@@ -690,6 +881,14 @@ def get_model_name(pipeline):
     ):
 
         return "Histogram Gradient Boosting"
+
+    model_module = type(model).__module__
+
+    if model_module.startswith("xgboost."):
+        return "XGBoost"
+
+    if model_module.startswith("catboost."):
+        return "CatBoost"
 
     return type(model).__name__
 
