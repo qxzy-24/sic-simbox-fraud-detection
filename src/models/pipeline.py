@@ -22,6 +22,16 @@ def select_feature_columns(df: pd.DataFrame) -> list[str]:
     return get_feature_columns(df)
 
 
+NEW_SIM_COLUMN = "seen_in_train"
+
+
+def new_sims_only(df: pd.DataFrame) -> Optional[pd.DataFrame]:
+    """Rows whose phone number is not in the training data, or None if the table has no seen_in_train column."""
+    if NEW_SIM_COLUMN not in df.columns:
+        return None
+    return df[~df[NEW_SIM_COLUMN].astype(bool)]
+
+
 def filter_by_window(
     df: pd.DataFrame,
     window_hours: Optional[int] = None,
@@ -194,7 +204,22 @@ def train_and_evaluate(
         default_window_hours=default_win,
     )
 
+    def score_new_sims(frame: pd.DataFrame) -> Optional[dict[str, Any]]:
+        new = new_sims_only(frame)
+        if new is None or new.empty:
+            return None
+        return evaluate_with_shared_metrics(
+            new,
+            predict_scores(pipe, new, feature_cols=feature_cols),
+            model_name=model_name,
+            daily_alert_budget=top_k,
+            default_window_hours=default_win,
+        )
+
+    val_new_metrics = score_new_sims(val_df)
+
     test_metrics: Optional[dict[str, Any]] = None
+    test_new_metrics: Optional[dict[str, Any]] = None
     if evaluate_test:
         test_df = filter_by_window(load_dataframe(data_dir / "test_features.parquet"), window_hours=window_hours)
         prepare_xy(test_df, feature_cols=feature_cols)
@@ -206,6 +231,7 @@ def train_and_evaluate(
             daily_alert_budget=top_k,
             default_window_hours=default_win,
         )
+        test_new_metrics = score_new_sims(test_df)
 
     saved_path: Optional[Path] = None
     if checkpoint_path is not None:
@@ -216,5 +242,7 @@ def train_and_evaluate(
         "feature_cols": feature_cols,
         "checkpoint_path": str(saved_path) if saved_path is not None else None,
         "validation": val_metrics,
+        "validation_new_sims": val_new_metrics,
         "test": test_metrics,
+        "test_new_sims": test_new_metrics,
     }

@@ -17,6 +17,7 @@ from src.models.pipeline import (
     build_model_pipeline,
     evaluate_with_shared_metrics,
     filter_by_window,
+    new_sims_only,
     predict_scores,
     prepare_xy,
     save_checkpoint,
@@ -246,7 +247,7 @@ def run_model_comparison(
                 daily_alert_budget=top_k,
                 default_window_hours=hours,
             )
-            rows.append({
+            row = {
                 "window_hours": hours,
                 "model_name": name,
                 "pr_auc": metrics["pr_auc"],
@@ -254,13 +255,27 @@ def run_model_comparison(
                 "precision_at_budget": metrics["precision_at_budget"],
                 "cv_pr_auc": cv_score,
                 "best_params": params,
-            })
+            }
+            new_sims = new_sims_only(val_window)
+            if new_sims is not None and not new_sims.empty:
+                new_metrics = evaluate_with_shared_metrics(
+                    new_sims,
+                    predict_scores(model, new_sims, feature_cols=features),
+                    model_name=name,
+                    daily_alert_budget=top_k,
+                    default_window_hours=hours,
+                )
+                row["pr_auc_new_sims"] = new_metrics["pr_auc"]
+                row["precision_at_budget_new_sims"] = new_metrics["precision_at_budget"]
+            rows.append(row)
             models[hours, name] = (model, features)
 
     summary = pd.DataFrame(rows)
     print(summary.to_string(index=False, float_format=lambda value: f"{value:.4f}"))
-    ranked = summary.dropna(subset=["pr_auc"]).sort_values(
-        ["pr_auc", "precision_at_budget", "window_hours"], ascending=[False, False, True]
+    # Choose on SIMs the model has never seen when the files mark them (see keep_normal_numbers_apart).
+    suffix = "_new_sims" if "pr_auc_new_sims" in summary.columns else ""
+    ranked = summary.dropna(subset=[f"pr_auc{suffix}"]).sort_values(
+        [f"pr_auc{suffix}", f"precision_at_budget{suffix}", "window_hours"], ascending=[False, False, True]
     )
     if ranked.empty:
         raise ValueError("Cannot select a model because every validation PR-AUC is undefined.")
