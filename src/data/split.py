@@ -190,37 +190,45 @@ def assign_run_splits(
         ) or "default"
         family_to_groups.setdefault(fam, []).append(root)
 
+    # Give every family its own share of validation and test runs, so no family fills a split
+    # just because it comes last. Train gets the rest of each family.
     rng = random.Random(random_seed)
-    ordered_groups: list[tuple[str, str]] = []
-    for fam in sorted(family_to_groups.keys()):
+    families = sorted(family_to_groups)
+    fam_units = {fam: sum(group_size[g] for g in family_to_groups[fam]) for fam in families}
+    held_out = {"validation": validation_fraction, "test": test_fraction}
+    fam_targets = {fam: {"validation": 0, "test": 0} for fam in families}
+    tie_order = {fam: rng.random() for fam in families}
+    for split_name, fraction in held_out.items():
+        raw = {fam: fam_units[fam] * fraction for fam in families}
+        for fam in families:
+            fam_targets[fam][split_name] = int(raw[fam])
+            if len(family_to_groups[fam]) >= 3:
+                fam_targets[fam][split_name] = max(1, fam_targets[fam][split_name])
+        leftover = targets[split_name] - sum(fam_targets[fam][split_name] for fam in families)
+        by_remainder = sorted(families, key=lambda f: (raw[f] - int(raw[f]), tie_order[f]), reverse=True)
+        for fam in by_remainder:
+            if leftover <= 0:
+                break
+            room = fam_units[fam] - 1 - sum(fam_targets[fam].values())   # keep at least one run in train
+            if room > 0:
+                fam_targets[fam][split_name] += 1
+                leftover -= 1
+
+    group_to_split: dict[str, str] = {}
+    for fam in families:
         fam_groups = sorted(family_to_groups[fam])
         rng.shuffle(fam_groups)
+        fam_groups.sort(key=lambda g: group_size[g], reverse=True)   # big variant groups first, into train
+        room = {
+            "validation": fam_targets[fam]["validation"],
+            "test": fam_targets[fam]["test"],
+            "train": fam_units[fam] - sum(fam_targets[fam].values()),
+        }
         for g in fam_groups:
-            ordered_groups.append((fam, g))
-
-    counts = {"train": 0, "validation": 0, "test": 0}
-    group_to_split: dict[str, str] = {}
-
-    for fam, fam_groups in sorted(family_to_groups.items()):
-        if len(fam_groups) >= 3:
-            for split_name in ("validation", "test", "train"):
-                unplaced = [g for g in fam_groups if g not in group_to_split]
-                if not unplaced:
-                    break
-                pick = min(unplaced, key=lambda g: (group_size[g], g))
-                group_to_split[pick] = split_name
-                counts[split_name] += group_size[pick]
-
-    for fam, g in ordered_groups:
-        if g in group_to_split:
-            continue
-        sz = group_size[g]
-        best_split = max(
-            ("train", "validation", "test"),
-            key=lambda s: (targets[s] - counts[s], -counts[s], s == "train"),
-        )
-        group_to_split[g] = best_split
-        counts[best_split] += sz
+            fits = [s for s in ("validation", "test", "train") if room[s] >= group_size[g]]
+            best_split = max(fits, key=lambda s: room[s]) if fits else "train"
+            group_to_split[g] = best_split
+            room[best_split] -= group_size[g]
 
     run_to_split: dict[str, str] = {}
     for root, members in groups.items():

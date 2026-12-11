@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.data.split import split_by_run
+from src.data.split import assign_run_splits, split_by_run
 from src.utils.replay import replay_csv
 
 
@@ -98,3 +98,26 @@ def test_variant_runs_stay_in_same_split():
     for family_prefix in ("advanced_traffic", "advanced_social"):
         fam_splits = set(out.loc[out["run_id"].str.startswith(family_prefix), "split"].dropna())
         assert len(fam_splits) >= 2
+
+
+def _fraudzen_like_runs():
+    """54 run names shaped like FraudZen: four families of 10 runs and one of 14 with a variant group."""
+    runs = [f"{fam}/{fam}_{pct}%_{n}sims" for fam in ("advanced_mobility", "advanced_social", "advanced_traffic", "all_naive")
+            for pct in (3, 12) for n in (5, 50, 100, 150, 200)]
+    advanced = [f"all_advanced/advanced_{pct}%_{n}sims" for pct in (3, 12) for n in (5, 50, 100, 150, 200)]
+    advanced += ["all_advanced/advanced_3%_50sims_3", "all_advanced/advanced_3%_50sims_4",
+                 "all_advanced/advanced_3%_50sims_5", "all_advanced/advanced_3%_100sims_1week"]
+    return runs + advanced
+
+
+def test_every_family_gets_its_share_of_validation_and_test():
+    runs = _fraudzen_like_runs()
+    for seed in range(20):
+        split = assign_run_splits(runs, random_seed=seed)
+        counts = pd.Series(split).value_counts().to_dict()
+        assert counts == {"train": 38, "validation": 8, "test": 8}
+        families = pd.DataFrame({"family": [r.split("/")[0] for r in split], "split": list(split.values())})
+        table = pd.crosstab(families["family"], families["split"])
+        assert table["validation"].between(1, 2).all() and table["test"].between(1, 2).all()
+        variants = {split[r] for r in runs if r.startswith("all_advanced/advanced_3%_50sims")}
+        assert len(variants) == 1
