@@ -695,9 +695,235 @@ def test_cli_reads_only_train_and_validation(
         ],
     )
 
+
     main()
 
     assert reads == [
         "train_features.parquet",
         "validation_features.parquet",
     ]
+
+
+# =========================================================
+# H4 UPDATED PROTOCOL TESTS
+# =========================================================
+
+@pytest.fixture
+def isolated_populations(datasets):
+
+    train, validation = datasets
+
+    train = train.copy()
+    validation = validation.copy()
+
+    advanced = train["run_id"].str.startswith(
+        "advanced_"
+    )
+
+    # These subscribers appear only in advanced
+    # training, not in the naive fitting population.
+
+    advanced_only_ids = {
+        "SIM_0": "ADV_ONLY_NORMAL",
+        "SIM_4": "ADV_ONLY_FRAUD",
+    }
+
+    train.loc[advanced, "sim_id"] = (
+        train.loc[advanced, "sim_id"]
+        .replace(advanced_only_ids)
+    )
+
+    validation["sim_id"] = (
+        validation["sim_id"].replace({
+            "SIM_0": "ADV_ONLY_NORMAL",
+            "SIM_4": "ADV_ONLY_FRAUD",
+            "SIM_1": "NEW_NORMAL",
+            "SIM_5": "NEW_FRAUD",
+        })
+    )
+
+    validation["seen_in_train"] = (
+        validation["sim_id"].isin(
+            set(train["sim_id"])
+        )
+    )
+
+    return train, validation
+
+
+def test_updated_robustness_populations(
+    isolated_populations,
+):
+
+    train, validation = isolated_populations
+
+    result = run_robustness_experiment(
+        train,
+        validation,
+        model_name="logreg",
+        dual_population=True,
+        daily_alert_budget=2,
+    )
+
+    summary = result["summary"]
+
+    assert len(summary) == 18
+
+    assert set(summary["population"]) == {
+        "new_sims",
+        "all_sims",
+        "naive_fit_unseen",
+    }
+
+    naive = summary.loc[
+        summary["scenario_group"] == "naive"
+    ].set_index("population")
+
+    assert naive.loc[
+        "new_sims", "n_examples"
+    ] == 2
+
+    assert naive.loc[
+        "naive_fit_unseen", "n_examples"
+    ] == 4
+
+    assert naive.loc[
+        "all_sims", "n_examples"
+    ] == 8
+
+    assert set(
+        result["daily_details"]["population"]
+    ) == set(summary["population"])
+
+    assert set(
+        result["comparison"]["population"]
+    ) == set(summary["population"])
+
+    for population in summary["population"].unique():
+
+        rows = summary.loc[
+            summary["population"] == population
+        ].set_index("scenario_group")
+
+        expected = (
+            rows.loc["advanced_combined", "pr_auc"]
+            - rows.loc["naive", "pr_auc"]
+        )
+
+        comparison = result["comparison"]
+
+        actual = comparison.loc[
+            (comparison["population"] == population)
+            & (comparison["metric"] == "pr_auc"),
+            "advanced_minus_naive",
+        ].iloc[0]
+
+        assert actual == pytest.approx(expected)
+
+
+def test_updated_robustness_rejects_bad_membership(
+    isolated_populations,
+):
+
+    train, validation = isolated_populations
+
+    validation = validation.copy()
+
+    validation.loc[
+        0, "seen_in_train"
+    ] = not bool(
+        validation.loc[0, "seen_in_train"]
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="does not match the training split",
+    ):
+
+        run_robustness_experiment(
+            train,
+            validation,
+            model_name="logreg",
+            dual_population=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    ["xgboost", "catboost"],
+)
+def test_boosted_robustness(
+    isolated_populations,
+    model_name,
+):
+
+    pytest.importorskip(model_name)
+
+    train, validation = isolated_populations
+
+    result = run_robustness_experiment(
+        train,
+        validation,
+        model_name=model_name,
+        dual_population=True,
+    )
+
+    summary = result["summary"]
+    info = result["training_info"]
+
+    assert len(summary) == 18
+
+    assert info["n_training_runs"] == 2
+
+    assert info["n_training_sims"] == 16
+
+    assert info["n_training_fraud"] == 8
+
+    assert all(
+        run_id.startswith("all_naive/")
+        for run_id in info["training_runs"]
+    )
+
+    assert summary["pr_auc"].between(
+        0, 1
+    ).all()
+
+    assert summary["roc_auc"].between(
+        0, 1
+    ).all()
+
+    assert summary["false_positive_rate"].between(
+        0, 1
+    ).all()
+
+    assert summary["evaluation_split"].eq(
+        "validation"
+    ).all()
+
+    assert "seen_in_train" not in (
+        result["feature_columns"]
+    )
+
+    naive = train.loc[
+        train["run_id"].str.startswith(
+            "all_naive/"
+        )
+    ]
+
+    expected_medians = naive[
+        result["feature_columns"]
+    ].median().to_numpy()
+
+    actual_medians = (
+        result["pipeline"]
+        .named_steps["imputer"]
+        .statistics_
+    )
+
+    np.testing.assert_allclose(
+        actual_medians,
+        expected_medians,
+    )
+
+
+
