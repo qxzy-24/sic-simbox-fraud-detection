@@ -249,3 +249,87 @@ boosted candidates and all three subscriber populations.
 The findings are based on validation experiments only.
 Final model selection and reserved test evaluation
 remain separate activities.
+
+
+
+## Supplementary Experiment - Matched Training Comparison
+
+A supplementary experiment compared the naive-only models
+against the full-training boosted candidates using the same
+reconstructed validation populations.
+
+No models were retrained.
+
+The full-training predictions were verified against the
+local validation dataset using threshold_analysis.py.
+
+All 36 scenario-population comparison rows passed checks
+for eligible observation counts, fraud counts and run counts.
+
+### Training Populations
+
+| Training strategy | Eligible 6h pairs | Training runs |
+|---|---:|---:|
+| Naive-only | 26144 | 8 |
+| Full training | 121022 | 38 |
+
+### Matched PR-AUC Results - Globally Unseen SIMs
+
+| Scenario | XGB naive fit | XGB full fit | CatBoost naive fit | CatBoost full fit |
+|---|---:|---:|---:|---:|
+| Naive | 0.5922 | 0.9840 | 0.5344 | 0.9922 |
+| Advanced combined | 0.2302 | 0.9898 | 0.2648 | 0.9883 |
+| Advanced mobility | 0.9544 | 0.9532 | 0.9568 | 0.9472 |
+| Advanced social | 0.0761 | 1.0000 | 0.1315 | 0.9984 |
+| Advanced traffic | 0.0699 | 1.0000 | 0.1094 | 1.0000 |
+| All advanced | 0.1001 | 1.0000 | 0.1540 | 1.0000 |
+
+Values are rounded to four decimal places.
+
+### Interpretation
+
+The combined advanced validation population contains
+10269 eligible unseen SIM-run pairs, including 765 fraud
+observations across seven simulation runs.
+
+XGBoost PR-AUC improves by approximately 0.7596.
+
+CatBoost PR-AUC improves by approximately 0.7235.
+
+The largest improvements occur in advanced social,
+advanced traffic and all-advanced scenarios.
+
+Advanced mobility performance remains strong under both
+training approaches and decreases slightly with full
+training.
+
+These findings support the importance of training on
+diverse fraud strategies.
+
+### Additional Limitations
+
+- Evaluation populations were reconstructed using the
+  same validation dataset and selection rules.
+- Aggregate population counts were verified.
+- Individual naive-only prediction exports were not
+  retained for direct row-level comparison.
+- Training population sizes and fitting configurations
+  differ between the two approaches.
+- The experiment does not isolate a causal effect of
+  training diversity alone.
+- Near-perfect synthetic validation results do not
+  establish real-world generalization.
+- PR-AUC measures ranking performance, not the percentage
+  of fraudulent SIMs detected at a specific threshold.
+
+### Saved Results
+
+    data/processed/robustness_updated/matched_full_vs_naive_6h.csv
+
+The output contains 36 comparison rows covering two
+models, six scenario groups and three subscriber
+populations.
+
+No held-out test data was accessed.
+No model checkpoints were modified.
+No final model was selected.
