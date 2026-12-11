@@ -58,6 +58,7 @@ from src.models.pipeline import (
 
 from src.models.tree_models import (
     build_hist_gb_estimator,
+    get_tree_estimator,
 )
 
 
@@ -82,6 +83,8 @@ KNOWN_FAMILIES = {
 SUPPORTED_MODELS = (
     "logreg",
     "hist_gb",
+    "xgboost",
+    "catboost",
 )
 
 SUPPORTED_WINDOWS = (1, 6, 24)
@@ -342,6 +345,41 @@ def build_robustness_model(
             scale_numeric=False,
         )
 
+    if model_name == "xgboost":
+
+        estimator = get_tree_estimator(
+            "xgboost",
+            random_seed=random_seed,
+            n_estimators=300,
+            max_depth=4,
+            learning_rate=0.05,
+            scale_pos_weight=1.0,
+            n_jobs=4,
+        )
+
+        return build_model_pipeline(
+            estimator,
+            scale_numeric=False,
+        )
+
+    if model_name == "catboost":
+
+        estimator = get_tree_estimator(
+            "catboost",
+            random_seed=random_seed,
+            iterations=300,
+            depth=4,
+            learning_rate=0.05,
+            auto_class_weights="Balanced",
+            thread_count=4,
+            allow_writing_files=False,
+        )
+
+        return build_model_pipeline(
+            estimator,
+            scale_numeric=False,
+        )
+
     raise ValueError(
         f"Unsupported robustness model: {model_name}"
     )
@@ -439,6 +477,7 @@ def run_robustness_experiment(
     threshold=DEFAULT_THRESHOLD,
     daily_alert_budget=DEFAULT_ALERT_BUDGET,
     random_seed=DEFAULT_SEED,
+    dual_population=False,
 ):
     """
     Fit exclusively on naive training simulations.
@@ -482,6 +521,37 @@ def run_robustness_experiment(
         train,
         validation,
     )
+
+    if dual_population:
+
+        if "seen_in_train" not in validation.columns:
+            raise ValueError(
+                "Population analysis requires seen_in_train."
+            )
+
+        membership = validation["seen_in_train"]
+
+        if (
+            not pd.api.types.is_bool_dtype(membership)
+            or membership.isna().any()
+        ):
+            raise ValueError(
+                "seen_in_train must contain Boolean values."
+            )
+
+        expected_membership = (
+            validation["sim_id"].astype(str).isin(
+                set(train["sim_id"].astype(str))
+            )
+        )
+
+        if not np.array_equal(
+            membership.to_numpy(),
+            expected_membership.to_numpy(),
+        ):
+            raise ValueError(
+                "seen_in_train does not match the training split."
+            )
 
     train_window = select_window(
         train,
@@ -581,21 +651,64 @@ def run_robustness_experiment(
     summary_rows = []
     daily_tables = []
 
+    naive_fit_ids = set(
+        naive_train["sim_id"].astype(str)
+    )
+
     for group_name, group_data in groups.items():
 
-        metrics, daily = evaluate_group(
-            pipeline=pipeline,
-            feature_columns=feature_columns,
-            represented=group_data,
-            group_name=group_name,
-            model_name=model_name,
-            window_hours=window_hours,
-            threshold=threshold,
-            daily_alert_budget=daily_alert_budget,
-        )
+        populations = {
+            "all_sims": group_data,
+        }
 
-        summary_rows.append(metrics)
-        daily_tables.append(daily)
+        if dual_population:
+
+            populations = {
+                "new_sims": group_data.loc[
+                    ~group_data["seen_in_train"]
+                ],
+
+                "all_sims": group_data,
+
+                "naive_fit_unseen": group_data.loc[
+                    ~group_data["sim_id"].astype(str)
+                    .isin(naive_fit_ids)
+                ],
+            }
+
+        for population, population_data in populations.items():
+
+            eligible = select_eligible_rows(
+                population_data,
+                window_hours,
+            )
+
+            if eligible.empty:
+
+                raise ValueError(
+                    f"No eligible rows for "
+                    f"{group_name}/{population}."
+                )
+
+            metrics, daily = evaluate_group(
+                pipeline=pipeline,
+                feature_columns=feature_columns,
+                represented=population_data,
+                group_name=group_name,
+                model_name=model_name,
+                window_hours=window_hours,
+                threshold=threshold,
+                daily_alert_budget=daily_alert_budget,
+            )
+
+            if dual_population:
+
+                metrics["population"] = population
+
+                daily["population"] = population
+
+            summary_rows.append(metrics)
+            daily_tables.append(daily)
 
     summary = pd.DataFrame(summary_rows)
 
@@ -640,7 +753,35 @@ def run_robustness_experiment(
         ),
     }
 
-    comparison = compare_robustness(summary)
+    if dual_population:
+
+        comparison_frames = []
+
+        for population, frame in summary.groupby(
+            "population",
+            sort=False,
+        ):
+
+            comparison_frames.append(
+                compare_robustness(frame).assign(
+                    population=population
+                )
+            )
+
+        comparison = pd.concat(
+            comparison_frames,
+            ignore_index=True,
+        )
+
+        training_info["population_analysis"] = True
+
+        training_info["unique_naive_fit_sim_ids"] = (
+            len(naive_fit_ids)
+        )
+
+    else:
+
+        comparison = compare_robustness(summary)
 
     return {
         "pipeline": pipeline,
@@ -785,6 +926,9 @@ def print_results(result):
         "recall_at_budget",
     ]
 
+    if "population" in result["summary"].columns:
+        columns.insert(0, "population")
+
     print(
         result["summary"][columns].to_string(
             index=False,
@@ -887,6 +1031,15 @@ def main():
         default=Path("configs/config.yaml"),
     )
 
+    parser.add_argument(
+        "--dual-population",
+        action="store_true",
+        help=(
+            "Evaluate global unseen, all SIMs and "
+            "naive-fit unseen populations."
+        ),
+    )
+
     args = parser.parse_args()
 
     config = load_config(args.config)
@@ -921,6 +1074,7 @@ def main():
         threshold=args.threshold,
         daily_alert_budget=budget,
         random_seed=seed,
+        dual_population=args.dual_population,
     )
 
     print_results(result)
