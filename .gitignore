@@ -24,3 +24,16 @@ outputs/
 .vscode/
 Thumbs.db
 .DS_Store
+
+# Generated Kumo and boosting experiment outputs
+/reports/boosting_final_test/
+/reports/kumo_context_size_search/
+/reports/kumo_error_analysis_1h/
+/reports/kumo_estimator_search/
+/reports/kumo_family_audit/
+/reports/kumo_feature_audit/
+/reports/kumo_final_fit/
+/reports/kumo_final_test/
+/reports/kumo_fraudzen/
+/reports/kumo_positive_share_search/
+/reports/kumo_threshold_search/

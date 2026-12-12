@@ -1,0 +1,8 @@
+{
+  "selection_basis": "Validation; maximize Unseen Recall subject to All FPR <= 0.40% and Unseen FPR <= 1.05%",
+  "thresholds_by_window": {
+    "1": 0.9480706,
+    "6": 0.91483593,
+    "24": 0.7227844
+  }
+}
