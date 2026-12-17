@@ -3,19 +3,18 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import joblib
-import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 
 from api import db, explain
-from api.schemas import PredictRequest, PredictResponse, StatusUpdate
-
 from api.case_summaries import (
     create_alert_case_summary,
     review_alert_case_summary,
 )
-
 from api.schemas import (
+    PredictRequest,
+    PredictResponse,
+    StatusUpdate,
     SummaryGenerateRequest,
     SummaryReviewRequest,
 )
@@ -63,7 +62,7 @@ def score(models, rows):
     for hours in sorted({r.window_hours for r in rows}):
         bundle = models.get(hours, models.get(None))
         if bundle is None:
-            raise HTTPException(422, f"No model for the {hours}h window. Loaded: {sorted(models)}")
+            raise HTTPException(422, f"No model for the {hours}h window. Loaded: {sorted(h for h in models if h is not None)}")
         trained = bundle.get("metadata", {}).get("window_hours")
         if trained and trained != hours:
             raise HTTPException(422, f"Model was trained on the {trained}h window only.")
@@ -73,7 +72,7 @@ def score(models, rows):
             missing = [c for c in cols if c not in rows[i].features]
             if missing:
                 raise HTTPException(422, f"SIM {rows[i].sim_id} is missing features: {missing}")
-        X = pd.DataFrame([rows[i].features for i in index])[cols].astype(float).replace({None: np.nan})
+        X = pd.DataFrame([rows[i].features for i in index])[cols].astype(float)
         name = bundle.get("metadata", {}).get("model_name", "model")
         names.add(name)
         probs = bundle["pipeline"].predict_proba(X)[:, 1]
@@ -81,7 +80,6 @@ def score(models, rows):
         for i, p in zip(index, probs):
             scores[i], thresholds[i] = float(p), cut
 
-        # Explain only the alerts: they are the SIMs an analyst will look at.
         alert_pos = [k for k, p in enumerate(probs) if p >= cut]
         if alert_pos and explain.can_explain(bundle["pipeline"]):
             ids = [rows[index[k]].model_dump(include={"run_id", "sim_id", "window_hours"}) for k in alert_pos]
@@ -116,20 +114,24 @@ def health():
 @app.post("/predict", response_model=PredictResponse)
 def predict(request: PredictRequest):
     name, scores, thresholds, explanations = score(app.state.models, request.rows)
-    out = []
+    out, to_save = [], []
     for row, value, cut, explanation in zip(request.rows, scores, thresholds, explanations):
         item = row.model_dump(exclude={"features"})
         item.update(score=value, threshold=cut, is_alert=bool(value >= cut),
                     reasons=explain.reasons(explanation), explanation=explanation)
         if item["is_alert"]:
-            db.save_alert({**item, "model_name": name})
+            to_save.append({**item, "model_name": name})
         out.append(item)
+    db.save_alerts(to_save)          # one database connection for the whole batch
     return {"model_name": name, "predictions": out}
 
 
 @app.get("/alerts")
 def alerts():
-    """Open and reviewed alerts, limited to the top N per run, day and window."""
+    """Alerts of every status, highest score first, limited to the top N per run, day and window.
+
+    Confirmed and dismissed alerts count toward the limit.
+    """
     used, out = {}, []
     for a in db.list_alerts():
         key = (a["run_id"], a["observation_day"], a["window_hours"])
@@ -145,9 +147,8 @@ def review(alert_id: int, update: StatusUpdate):
         raise HTTPException(404, "Alert not found")
     return {"id": alert_id, "status": update.status}
 
-# =========================================================
-# GENERATE CASE SUMMARY
-# =========================================================
+
+
 
 @app.post("/alerts/{alert_id}/summary")
 def generate_alert_summary(
@@ -155,10 +156,9 @@ def generate_alert_summary(
     request: SummaryGenerateRequest,
 ):
     """
-    Generate a summary from main's saved SHAP evidence.
+    Generate a summary from the alert's saved SHAP evidence.
 
-    The existing summary is returned if one
-    has already been generated.
+    The existing summary is returned if one has already been generated.
     """
 
     alert = db.get_alert(alert_id)
@@ -205,9 +205,7 @@ def generate_alert_summary(
     return summary
 
 
-# =========================================================
-# GET CASE SUMMARY
-# =========================================================
+
 
 @app.get("/alerts/{alert_id}/summary")
 def get_alert_summary(alert_id: int):
@@ -227,9 +225,6 @@ def get_alert_summary(alert_id: int):
     return summary
 
 
-# =========================================================
-# APPROVE OR REJECT SUMMARY
-# =========================================================
 
 @app.patch("/alerts/{alert_id}/summary")
 def review_alert_summary(
