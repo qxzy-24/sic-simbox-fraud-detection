@@ -25,9 +25,7 @@ COLS = KEYS + (
 _memory: list[dict] = []
 
 
-# =========================================================
-# DATABASE CONNECTION
-# =========================================================
+
 
 def _url():
     return os.getenv("DATABASE_URL")
@@ -56,9 +54,7 @@ def _decode_alert(row):
     return result
 
 
-# =========================================================
-# INITIALIZE DATABASE
-# =========================================================
+
 
 def init_db():
     if not _url():
@@ -83,13 +79,11 @@ def init_db():
         )
     """)
 
-    # Keep main's existing explanation storage.
     _query("""
         ALTER TABLE alerts
         ADD COLUMN IF NOT EXISTS explanation TEXT
     """)
 
-    # Step 2: Save generated and reviewed summaries.
     _query("""
         ALTER TABLE alerts
         ADD COLUMN IF NOT EXISTS summary TEXT
@@ -97,72 +91,54 @@ def init_db():
 
 
 # =========================================================
-# SAVE ALERT
+# SAVE ALERTS
 # =========================================================
 
-def save_alert(alert: dict):
-    """
-    Insert or update an alert.
+# Insert or update one alert. The fraud-review status is never touched.
+# The saved summary is reset when the score, model or explanation changes.
+UPSERT_SQL = f"""
+    INSERT INTO alerts (
+        {",".join(COLS)}
+    )
+    VALUES (
+        {",".join(["%s"] * len(COLS))}
+    )
+    ON CONFLICT (
+        {",".join(KEYS)}
+    )
+    DO UPDATE SET
+        summary = CASE
+            WHEN alerts.score
+                IS DISTINCT FROM EXCLUDED.score
+            OR alerts.model_name
+                IS DISTINCT FROM EXCLUDED.model_name
+            OR alerts.explanation
+                IS DISTINCT FROM EXCLUDED.explanation
+            THEN NULL
+            ELSE alerts.summary
+        END,
+        score = EXCLUDED.score,
+        model_name = EXCLUDED.model_name,
+        explanation = EXCLUDED.explanation
+"""
 
-    Preserve its fraud-review status.
 
-    Invalidate a summary if the score, model,
-    or underlying explanation changes.
-    """
-
-    alert = {
-        **alert,
-        "explanation": alert.get("explanation"),
-    }
-
-    if _url():
-        values = [
-            (
-                json.dumps(alert[column], allow_nan=False)
-                if column == "explanation"
-                and alert[column] is not None
-                else alert[column]
-            )
-            for column in COLS
-        ]
-
-        _query(
-            f"""
-            INSERT INTO alerts (
-                {",".join(COLS)}
-            )
-            VALUES (
-                {",".join(["%s"] * len(COLS))}
-            )
-            ON CONFLICT (
-                {",".join(KEYS)}
-            )
-            DO UPDATE SET
-                summary = CASE
-                    WHEN alerts.score
-                        IS DISTINCT FROM EXCLUDED.score
-                    OR alerts.model_name
-                        IS DISTINCT FROM EXCLUDED.model_name
-                    OR alerts.explanation
-                        IS DISTINCT FROM EXCLUDED.explanation
-                    THEN NULL
-                    ELSE alerts.summary
-                END,
-                score = EXCLUDED.score,
-                model_name = EXCLUDED.model_name,
-                explanation = EXCLUDED.explanation
-            """,
-            values,
+def _row_values(alert: dict) -> list:
+    return [
+        (
+            json.dumps(alert[column], allow_nan=False)
+            if column == "explanation" and alert[column] is not None
+            else alert[column]
         )
+        for column in COLS
+    ]
 
-        return
 
-    # In-memory storage for local tests and demos.
+def _save_in_memory(alert: dict):
+    """In-memory storage for local tests and demos."""
+
     for row in _memory:
-        if all(
-            row[key] == alert[key]
-            for key in KEYS
-        ):
+        if all(row[key] == alert[key] for key in KEYS):
             changed = (
                 row["score"] != alert["score"]
                 or row["model_name"] != alert["model_name"]
@@ -190,9 +166,40 @@ def save_alert(alert: dict):
     })
 
 
-# =========================================================
-# READ ALERTS
-# =========================================================
+def save_alerts(alerts: list[dict]):
+    """
+    Insert or update many alerts using ONE database connection.
+
+    Preserves each alert's fraud-review status and invalidates
+    a summary if the score, model or explanation changes.
+    """
+
+    alerts = [
+        {**alert, "explanation": alert.get("explanation")}
+        for alert in alerts
+    ]
+
+    if not alerts:
+        return
+
+    if _url():
+        values = [_row_values(alert) for alert in alerts]
+
+        with psycopg.connect(_url()) as conn:
+            with conn.cursor() as cursor:
+                cursor.executemany(UPSERT_SQL, values)
+
+        return
+
+    for alert in alerts:
+        _save_in_memory(alert)
+
+
+def save_alert(alert: dict):
+    """Insert or update a single alert."""
+
+    save_alerts([alert])
+
 
 def list_alerts():
     if _url():
@@ -225,9 +232,7 @@ def get_alert(alert_id: int):
     return None
 
 
-# =========================================================
-# EXISTING FRAUD REVIEW
-# =========================================================
+
 
 def set_status(alert_id: int, status: str) -> bool:
     if _url():
@@ -251,9 +256,7 @@ def set_status(alert_id: int, status: str) -> bool:
     return False
 
 
-# =========================================================
-# SAVE GENERATED SUMMARY
-# =========================================================
+
 
 def save_summary_if_absent(
     alert_id: int,
@@ -296,9 +299,7 @@ def save_summary_if_absent(
     return True
 
 
-# =========================================================
-# SAVE ANALYST REVIEW
-# =========================================================
+
 
 def save_reviewed_summary(
     alert_id: int,
